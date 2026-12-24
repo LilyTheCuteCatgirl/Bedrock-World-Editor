@@ -272,6 +272,19 @@ export function analyzeLilyMoneyDatabase(
         if (!players.has(playerKey(identityId, ""))) touchPlayer(identityId, resolveLilyMoneyName(names, identityId));
     }
 
+    // Current marketplace participants and matched saved players can also be
+    // selected when they have no logged transactions or wallet observations.
+    const addSavedParticipant = (identityId: string, fallback?: string): void => {
+        if (!players.has(playerKey(identityId, ""))) touchPlayer(identityId, resolveLilyMoneyName(names, identityId, fallback));
+    };
+    for (const auction of discovery.adminData.auctions.rows) addSavedParticipant(auction.sellerId, auction.sellerName);
+    for (const order of discovery.adminData.orders.rows) addSavedParticipant(order.ownerId, order.ownerName);
+    for (const bounty of discovery.adminData.bounties.rows) {
+        addSavedParticipant(bounty.targetId, bounty.targetName);
+        for (const contribution of bounty.contributions) addSavedParticipant(contribution.identityId, contribution.name);
+    }
+    for (const identityId of discovery.adminData.players.keys()) addSavedParticipant(identityId);
+
     // --------------------------------
     // PLAYER STATS
     // --------------------------------

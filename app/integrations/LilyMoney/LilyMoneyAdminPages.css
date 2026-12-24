@@ -1,0 +1,233 @@
+/* Administration pages use the same BWE/Minecraft theme variables as the workspace. */
+.lilymoney-admin-page {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+.lilymoney-admin-heading h2, .lilymoney-admin-page h3 {
+    margin: 0;
+}
+.lilymoney-admin-heading p {
+    margin: 4px 0 0;
+    font-size: 12px;
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+}
+.lilymoney-admin-source {
+    display: grid;
+    gap: 8px;
+    overflow-wrap: anywhere;
+}
+.lilymoney-admin-source > small, .lilymoney-admin-muted, .lilymoney-admin-cell small {
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+    font-size: 12px;
+}
+.lilymoney-admin-notice {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--table-outline-color);
+    border-left: 3px solid #4aa3df;
+    background: var(--alternating-bg-color-2);
+    font-size: 13px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+.lilymoney-admin-notice.warning { border-left-color: #f0b429; }
+.lilymoney-admin-notice details { margin-top: 6px; }
+.lilymoney-admin-notice ul { margin: 6px 0; padding-left: 22px; max-height: 220px; overflow-y: auto; }
+.lilymoney-admin-summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    gap: 12px;
+}
+.lilymoney-admin-summary > section,
+.lilymoney-admin-panel {
+    border: 2px solid var(--table-outline-color);
+    background: var(--alternating-bg-color-1);
+    min-width: 0;
+    box-sizing: border-box;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-color) 10%, transparent), 3px 3px 0 rgba(0, 0, 0, .35);
+}
+.lilymoney-admin-summary > section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 16px;
+    border-top: 3px solid #00a86b;
+    overflow-wrap: anywhere;
+}
+.lilymoney-admin-summary > section > span { font-size: 12px; color: color-mix(in srgb, var(--text-color) 62%, transparent); }
+.lilymoney-admin-summary > section > strong { font-size: 22px; font-weight: 740; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.lilymoney-admin-summary > section > small { color: color-mix(in srgb, var(--text-color) 62%, transparent); font-size: 12px; }
+.lilymoney-admin-controls, .lilymoney-admin-pagination, .lilymoney-admin-tabs, .lilymoney-admin-section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+.lilymoney-admin-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+.lilymoney-admin-controls { padding: 12px; }
+.lilymoney-admin-controls > input { flex: 1 1 300px; min-width: min(220px, 100%); }
+.lilymoney-admin-controls > select { min-width: min(180px, 100%); }
+.lilymoney-admin-result-count {
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+    font-size: 12px;
+    margin-left: auto;
+}
+.lilymoney-admin-page .lilymoney-admin-list-button {
+    border: 2px solid var(--table-header-bg-color);
+    background: var(--alternating-bg-color-2);
+    color: var(--text-color);
+    padding: 8px 11px;
+    cursor: pointer;
+}
+.lilymoney-admin-section-title { justify-content: space-between; }
+.lilymoney-admin-controls > select, .lilymoney-admin-section-title > select { max-width: 100%; }
+.lilymoney-admin-page input:not([type="checkbox"]), .lilymoney-admin-page select {
+    border: 2px solid var(--table-header-bg-color);
+    background: var(--alternating-bg-color-2);
+    color: var(--text-color);
+    padding: 7px 10px;
+    box-sizing: border-box;
+    outline: none;
+}
+.lilymoney-admin-table-scroll { width: 100%; min-width: 0; overflow: auto; }
+.lilymoney-admin-table {
+    border: 0 !important;
+    border-collapse: collapse;
+    width: 100%;
+    text-align: left;
+}
+.lilymoney-admin-table th {
+    padding: 10px 12px;
+    font-size: 12px;
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+    background: var(--alternating-bg-color-2);
+    border-bottom: 1px solid var(--table-header-bg-color);
+    text-align: left;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+.lilymoney-admin-table td {
+    border-bottom: 1px solid var(--table-outline-color);
+    vertical-align: middle;
+    padding: 11px 12px;
+    overflow-wrap: anywhere;
+}
+.lilymoney-admin-table td.lilymoney-admin-price-loss {
+    color: #e74c3c;
+    background: #e74c3c18;
+    font-weight: 700;
+}
+.lilymoney-admin-table td.lilymoney-admin-price-gain {
+    color: #35c759;
+    background: #35c75918;
+    font-weight: 700;
+}
+.lilymoney-admin-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.lilymoney-admin-cell code { font-size: 12px; }
+.lilymoney-admin-cell progress { max-width: 100%; width: 110px; height: 7px; accent-color: #00a86b; }
+.lilymoney-admin-table details { max-width: 380px; }
+.lilymoney-admin-table summary, .lilymoney-admin-notice summary { cursor: pointer; color: var(--text-color); }
+.lilymoney-admin-template {
+    font-size: 11px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    background: var(--alternating-bg-color-2);
+    padding: 8px;
+    overflow: auto;
+    max-height: 200px;
+    margin: 6px 0 0;
+}
+.lilymoney-admin-empty {
+    text-align: center;
+    padding: 34px;
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+}
+.lilymoney-admin-empty strong { color: var(--text-color); font-weight: 680; }
+.lilymoney-admin-empty > div { margin-top: 6px; }
+.lilymoney-admin-pagination {
+    justify-content: center;
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+    font-size: 12px;
+}
+.lilymoney-admin-status {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    border: 1px solid color-mix(in srgb, var(--text-color) 25%, transparent);
+    background: color-mix(in srgb, var(--text-color) 6%, transparent);
+    color: color-mix(in srgb, var(--text-color) 62%, transparent);
+    padding: 2px 7px;
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+.lilymoney-admin-status.active, .lilymoney-admin-status.completed {
+    border-color: #35c75966;
+    background: #35c75916;
+    color: #35c759;
+}
+.lilymoney-admin-status.expired {
+    border-color: #f0b42966;
+    background: #f0b42916;
+    color: #f0b429;
+}
+.lilymoney-admin-contributions {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    min-width: 200px;
+}
+.lilymoney-admin-contributions li {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--table-outline-color);
+}
+.lilymoney-admin-contributions li:last-child { border-bottom: 0; padding-bottom: 0; }
+.lilymoney-admin-contributions li > strong { white-space: nowrap; }
+.lilymoney-admin-tabs > button.selected { border-color: #00a86b; background: color-mix(in srgb, #00a86b 18%, var(--generic-button-bg-color)); }
+.lilymoney-admin-settings { display: grid; gap: 12px; }
+.lilymoney-admin-settings > input { width: min(100%, 460px); }
+.lilymoney-admin-setting-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 12px; align-items: start; }
+.lilymoney-admin-setting-grid h3 { font-size: 15px; padding: 12px; border-bottom: 1px solid var(--table-outline-color); }
+.lilymoney-admin-setting-grid dl { margin: 0; }
+.lilymoney-admin-setting-grid dl > div {
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid var(--table-outline-color);
+}
+.lilymoney-admin-setting-grid dl > div:last-child { border-bottom: 0; }
+.lilymoney-admin-setting-grid dt { font-weight: 500; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.lilymoney-admin-setting-grid dt small { display: block; opacity: .68; font-size: 11px; margin-top: 3px; }
+.lilymoney-admin-setting-grid dd { margin: 0; text-align: right; font-size: 13px; font-weight: 650; max-width: 45%; overflow-wrap: anywhere; }
+.lilymoney-setting-value.on, .lilymoney-setting-value.off { border: 1px solid var(--table-outline-color); padding: 3px 7px; }
+.lilymoney-setting-value.on { border-color: #00a86b; }
+.lilymoney-setting-value.off { opacity: .8; }
+.lilymoney-nav-group-label {
+    padding: 13px 10px 4px;
+    font-size: 11px;
+    font-weight: 650;
+    opacity: .65;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+}
+
+.lilymoney-admin-reference { display: flex; align-items: center; gap: 7px; font-size: 13px; }

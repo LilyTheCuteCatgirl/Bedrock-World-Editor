@@ -1,6 +1,8 @@
 import NBT from "prismarine-nbt";
 import { readSavedWallets, readReservedFunds, detectSavedPackVersion, type SavedWallet, type SavedPackVersion, type ReservedFunds } from "./LilyMoneyCurrentState";
 
+import { readWorldAdminData, readPlayerIdentityIndex, readPlayerAdminData, type WorldAdminData } from "./LilyMoneyAdminData";
+
 export const LILYMONEY_PACK_UUID = "9cde84d4-c9d8-499f-8ad4-2cd241cf9c64";
 export const LILYMONEY_STORAGE_IDENTIFIER = "lilymoney:money_storage";
 export const LILYMONEY_STRUCTURE_PREFIX = "structuretemplate_lilymoney:moneylog_";
@@ -96,6 +98,7 @@ export interface LilyMoneyDiscoveryResult {
     scoreboardWallets: SavedWallet[] | null;
     packVersion: SavedPackVersion | null;
     reservedFunds: ReservedFunds;
+    adminData: WorldAdminData;
 }
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -490,15 +493,47 @@ export async function scanLilyMoneyData(
 
     onProgress?.("Reading saved wallet balances and pack version...");
     let scoreboardWallets: SavedWallet[] | null = null;
+    let scoreboardPlain: unknown = null;
     try {
         const scoreboardData = await tab.db.get("scoreboard");
-        if (scoreboardData) scoreboardWallets = readSavedWallets(await parseNbtToPlain(scoreboardData));
+        if (scoreboardData) {
+            scoreboardPlain = await parseNbtToPlain(scoreboardData);
+            scoreboardWallets = readSavedWallets(scoreboardPlain);
+        }
     } catch {
         // Old/incomplete downloads may not contain a readable scoreboard.
         // Leave the value unknown and use the explicitly labeled log fallback.
     }
     const packVersion = tab.type === "world" ? await detectSavedPackVersion(tab.tempPath ?? tab.path, LILYMONEY_PACK_UUID) : null;
     const reservedFunds = readReservedFunds(worldNamespace);
+    const adminData = readWorldAdminData(worldNamespace, packVersion);
+    const playerIdentities = readPlayerIdentityIndex(scoreboardPlain);
+    const playerKeys = cachedKeys.Player ?? [];
+    const ambiguousPlayers = new Set<string>();
+    let unmatchedPlayers = 0;
+    let unreadablePlayers = 0;
+    for (let index = 0; index < playerKeys.length; index++) {
+        if (index % 25 === 0 || index === playerKeys.length - 1) {
+            onProgress?.(`Reading saved player settings ${index + 1}/${playerKeys.length}...`);
+        }
+        try {
+            const data = await tab.db.get(playerKeys[index]!);
+            if (!data) { unreadablePlayers++; continue; }
+            const player = readPlayerAdminData(await parseNbtToPlain(data), playerIdentities, LILYMONEY_PACK_UUID);
+            if (!player) { unmatchedPlayers++; continue; }
+            if (ambiguousPlayers.has(player.identityId)) continue;
+            if (adminData.players.has(player.identityId)) {
+                adminData.players.delete(player.identityId);
+                ambiguousPlayers.add(player.identityId);
+                continue;
+            }
+            adminData.players.set(player.identityId, player);
+        } catch { unreadablePlayers++; }
+    }
+    adminData.playerRecordsScanned = playerKeys.length;
+    if (unmatchedPlayers) adminData.playerScanIssues.push(`${unmatchedPlayers} player record(s) could not be matched by scoreboard identity.`);
+    if (unreadablePlayers) adminData.playerScanIssues.push(`${unreadablePlayers} player record(s) could not be read.`);
+    if (ambiguousPlayers.size) adminData.playerScanIssues.push(`${ambiguousPlayers.size} scoreboard identity/identities have multiple player records; no settings were assigned to them.`);
 
     const worldId: string | null = worldNamespace !== null ? toStringValue(worldNamespace["lilymoney:world_id"]) : null;
 
@@ -668,5 +703,6 @@ export async function scanLilyMoneyData(
         scoreboardWallets,
         packVersion,
         reservedFunds,
+        adminData,
     };
 }

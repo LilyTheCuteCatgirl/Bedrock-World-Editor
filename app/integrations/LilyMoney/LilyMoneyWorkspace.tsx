@@ -4,16 +4,17 @@ import _React, { useEffect, useMemo, useRef, useState } from "preact/compat";
 import { analyzeLilyMoneyDatabase, formatLilyMoneyCents, type LilyMoneyAnalysis, type LilyMoneyPlayerAnalysis } from "./LilyMoneyAnalysis";
 import { assembleLilyMoneyDatabase, type LilyMoneyDatabase } from "./LilyMoneyDatabase";
 import type { LilyMoneyDiscoveryResult, LilyMoneyPropertySummary, LilyMoneyStorageSummary } from "./LilyMoneyData";
-import type { LilyMoneyEventEffect, ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
+import type { LilyMoneyEventEffect, LilyMoneyKnownEventType, ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 import LilyMoneyAddonInfo from "./LilyMoneyAddonInfo";
+import LilyMoneyAdminPage, { type AdminPageId } from "./LilyMoneyAdminPages";
 import { buildBalanceStepPaths, compressJobActivity, type BalancePoint, type JobActivityRow } from "./LilyMoneyViewUtils";
 import { buildBalanceHistory, findOfflineIntervals, makeActiveTimeMapper } from "./LilyMoneyHistory";
 import "./LilyMoneyWorkspace.css";
 import { useElementSize } from "../../reactUtilFuncs";
 import { measureTextWidth } from "../../../src/utils/miscUtils";
 
-export type LilyMoneyWorkspacePage = "overview" | "transactions" | "jobs" | "graphs" | "raw" | "database" | "addonInfo";
+export type LilyMoneyWorkspacePage = "overview" | "serverLogs" | "jobs" | "graphs" | "raw" | "database" | "addonInfo" | AdminPageId;
 
 interface LilyMoneyWorkspaceProps {
     result: LilyMoneyDiscoveryResult;
@@ -2126,7 +2127,11 @@ function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; 
 }
 
 function transactionCategory(event: ParsedLilyMoneyEvent): TransactionCategory | null {
-    switch (event.type) {
+    return transactionCategoryForType(event.type);
+}
+
+function transactionCategoryForType(type: string): TransactionCategory | null {
+    switch (type) {
         case "SHOP_BUY":
         case "SHOP_SELL":
             return "shop";
@@ -2191,6 +2196,7 @@ function amountLabelForEvent(event: ParsedLilyMoneyEvent, selectedIdentityId: st
     if (event.amountCents === null) return "—";
 
     switch (event.type) {
+        case "JOB_REWARD":
         case "SHOP_SELL":
         case "AUTO_SELL":
         case "BOUNTY_CLAIM":
@@ -2235,6 +2241,7 @@ function transactionDirection(event: ParsedLilyMoneyEvent, selectedIdentityId: s
     }
 
     switch (event.type) {
+        case "JOB_REWARD":
         case "SHOP_SELL":
         case "AUTO_SELL":
         case "BOUNTY_CLAIM":
@@ -2282,35 +2289,96 @@ function eventSearchText(event: ParsedLilyMoneyEvent): string {
         event.people.map((person) => `${person.identityId} ${person.displayName}`).join(" "),
         stringifyForDisplay(event.record.payload),
         String(event.record.id),
+        event.errors.join(" "),
     ]
         .join(" ")
         .toLocaleLowerCase();
 }
 
-function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; selectedIdentityId: string }): JSX.Element {
+type ServerLogMode = "all" | "transactions" | "money" | "other";
+type ServerLogCategory = TransactionCategory | "jobs" | "sessions" | "checkpoints" | "logging" | "other";
+
+const SERVER_LOG_KNOWN_TYPES: readonly LilyMoneyKnownEventType[] = [
+    "PAY", "SHOP_BUY", "SHOP_SELL", "AH_BUY", "AUTO_SELL",
+    "BOUNTY_ADD", "BOUNTY_CLAIM", "BOUNTY_REFUND", "ORDER_CREATE", "ORDER_FULFILL", "ORDER_REFUND",
+    "BUY_COMMAND", "SELL_COMMAND", "ADD_MONEY", "REMOVE_MONEY", "SET_MONEY",
+    "JOB_REWARD", "PLAYER_JOIN", "PLAYER_LEAVE", "BALANCE_CHECKPOINT", "FULL_BALANCE_CHECKPOINT",
+    "LOGGING_ENABLED", "LOGGING_DISABLED",
+];
+const SERVER_LOG_CATEGORIES: readonly { id: ServerLogCategory; label: string; transaction: boolean }[] = [
+    ...(["shop", "autosell", "bounty", "order", "payment", "auction", "admin", "command"] as const)
+        .map(id => ({ id, label: transactionCategoryLabel(id), transaction: true })),
+    { id: "jobs", label: "Job rewards", transaction: false },
+    { id: "sessions", label: "Player sessions", transaction: false },
+    { id: "checkpoints", label: "Balance checkpoints", transaction: false },
+    { id: "logging", label: "Logging changes", transaction: false },
+    { id: "other", label: "Other / unsupported", transaction: false },
+];
+function serverLogCategory(type: string): ServerLogCategory {
+    const category = transactionCategoryForType(type);
+    if (category !== null) return category;
+    switch (type) {
+        case "JOB_REWARD": return "jobs";
+        case "PLAYER_JOIN":
+        case "PLAYER_LEAVE": return "sessions";
+        case "BALANCE_CHECKPOINT":
+        case "FULL_BALANCE_CHECKPOINT": return "checkpoints";
+        case "LOGGING_ENABLED":
+        case "LOGGING_DISABLED": return "logging";
+        default: return "other";
+    }
+}
+function serverLogCategoryLabel(category: ServerLogCategory): string {
+    return SERVER_LOG_CATEGORIES.find(entry => entry.id === category)?.label ?? category;
+}
+function logModeMatchesCategory(mode: ServerLogMode, category: ServerLogCategory): boolean {
+    const transaction = SERVER_LOG_CATEGORIES.find(entry => entry.id === category)?.transaction === true;
+    return mode === "all" || (mode === "transactions" ? transaction : mode === "money" ? transaction || category === "jobs" : !transaction);
+}
+
+function ServerLogsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; selectedIdentityId: string }): JSX.Element {
     const theme = props.theme;
     const [search, setSearch] = useState<string>("");
+    const [mode, setMode] = useState<ServerLogMode>("all");
     const [category, setCategory] = useState<string>("all");
+    const [eventType, setEventType] = useState<string>("");
     const [pageIndex, setPageIndex] = useState<number>(0);
+
+    const categories = SERVER_LOG_CATEGORIES.filter(entry => logModeMatchesCategory(mode, entry.id));
+    const exactTypes = useMemo((): string[] => {
+        const types = new Set<string>(SERVER_LOG_KNOWN_TYPES);
+        for (const event of props.analysis.events) types.add(event.type);
+        return [...types].filter(type => {
+            const group = serverLogCategory(type);
+            return logModeMatchesCategory(mode, group) && (category === "all" || category === group);
+        }).sort((a, b) => a.localeCompare(b));
+    }, [props.analysis.events, mode, category]);
+    const effectiveType = eventType && exactTypes.includes(eventType) ? eventType : "";
+    const hasFilters = !!search || mode !== "all" || category !== "all" || !!effectiveType;
+
+    useEffect((): void => {
+        if (eventType !== effectiveType) setEventType(effectiveType);
+    }, [eventType, effectiveType]);
 
     useEffect((): void => {
         setPageIndex(0);
-    }, [props.selectedIdentityId, search, category]);
+    }, [props.selectedIdentityId, search, mode, category, effectiveType]);
 
     const filtered: ParsedLilyMoneyEvent[] = useMemo((): ParsedLilyMoneyEvent[] => {
         const query = search.trim().toLocaleLowerCase();
 
         return props.analysis.events
             .filter((event: ParsedLilyMoneyEvent): boolean => {
-                const eventCategory = transactionCategory(event);
-                if (eventCategory === null) return false;
+                const eventCategory = serverLogCategory(event.type);
+                if (!logModeMatchesCategory(mode, eventCategory)) return false;
                 if (!eventMatchesPlayer(event, props.selectedIdentityId)) return false;
                 if (category !== "all" && eventCategory !== category) return false;
+                if (effectiveType && event.type !== effectiveType) return false;
                 if (query && !eventSearchText(event).includes(query)) return false;
                 return true;
             })
             .reverse();
-    }, [props.analysis.events, props.selectedIdentityId, search, category]);
+    }, [props.analysis.events, props.selectedIdentityId, search, mode, category, effectiveType]);
 
     const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     const safePage = Math.min(pageIndex, pageCount - 1);
@@ -2319,9 +2387,9 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
             <div>
-                <h2 style={{ margin: 0 }}>Transactions</h2>
+                <h2 style={{ margin: 0 }}>Server Logs</h2>
                 <div style={{ ...smallMutedStyle(theme), marginTop: "4px" }}>
-                    Shop, payments, Auction House, admin, and buy / sell transactions • newest first
+                    Transactions, job rewards, player sessions, balance checkpoints and logging events • newest record first
                 </div>
             </div>
 
@@ -2345,27 +2413,52 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                 />
                 <select
                     class="search-mode-dropdown lilymoney-select"
-                    value={category}
-                    onChange={(event: Event): void => void setCategory((event.currentTarget as HTMLSelectElement).value)}
-                    style={{ ...controlStyle(theme), minWidth: "180px" }}
+                    aria-label="Log scope"
+                    value={mode}
+                    onChange={(event: Event): void => {
+                        setMode((event.currentTarget as HTMLSelectElement).value as ServerLogMode);
+                        setCategory("all");
+                        setEventType("");
+                    }}
+                    style={{ ...controlStyle(theme), minWidth: "160px", maxWidth: "100%" }}
                 >
-                    <option value="all">All transactions</option>
-                    <option value="shop">Shop</option>
-                    <option value="autosell">Auto-sell</option>
-                    <option value="bounty">Bounties</option>
-                    <option value="order">Orders</option>
-                    <option value="payment">Payments</option>
-                    <option value="auction">Auction House</option>
-                    <option value="admin">Admin</option>
-                    <option value="command">Buy / Sell Commands</option>
+                    <option value="all">All events</option>
+                    <option value="transactions">Transactions only</option>
+                    <option value="money">Transactions + job rewards</option>
+                    <option value="other">Other events</option>
                 </select>
-                {search || category !== "all" ?
+                <select
+                    class="search-mode-dropdown lilymoney-select"
+                    aria-label="Event category"
+                    value={category}
+                    onChange={(event: Event): void => {
+                        setCategory((event.currentTarget as HTMLSelectElement).value);
+                        setEventType("");
+                    }}
+                    style={{ ...controlStyle(theme), minWidth: "180px", maxWidth: "100%" }}
+                >
+                    <option value="all">All categories</option>
+                    {categories.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+                </select>
+                <select
+                    class="search-mode-dropdown lilymoney-select"
+                    aria-label="Exact event type"
+                    value={effectiveType}
+                    onChange={(event: Event): void => void setEventType((event.currentTarget as HTMLSelectElement).value)}
+                    style={{ ...controlStyle(theme), minWidth: "200px", maxWidth: "100%" }}
+                >
+                    <option value="">All event types</option>
+                    {exactTypes.map(type => <option value={type} key={type}>{friendlyEventType(type)} ({type})</option>)}
+                </select>
+                {hasFilters ?
                     <button
                         type="button"
                         class="lilymoney-mc-button"
                         onClick={(): void => {
                             setSearch("");
+                            setMode("all");
                             setCategory("all");
+                            setEventType("");
                         }}
                         style={buttonStyle(theme)}
                     >
@@ -2378,7 +2471,7 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
             </div>
 
             {visible.length === 0 ?
-                <EmptyState theme={theme} title="No matching transactions" detail="Try clearing the search or changing the activity filter." />
+                <EmptyState theme={theme} title="No matching events" detail="Try clearing the search or changing the log filters." />
             :   <div style={{ ...panelStyle(theme), overflow: "auto" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "900px" }}>
                         <thead>
@@ -2407,18 +2500,18 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                         </thead>
                         <tbody>
                             {visible.map((event: ParsedLilyMoneyEvent): JSX.Element => {
-                                const categoryValue = transactionCategory(event);
-                                const direction = transactionDirection(event, props.selectedIdentityId);
+                                const categoryValue = serverLogCategory(event.type);
+                                const direction: MoneyDirection = event.valid ? transactionDirection(event, props.selectedIdentityId) : "neutral";
                                 const moneyColor = directionColor(theme, direction);
-                                const auditReason = auditReasonForEvent(event);
+                                const auditReason = event.valid ? auditReasonForEvent(event) : null;
 
                                 return (
                                     <tr
                                         key={event.record.id}
-                                        title={auditReason ?? undefined}
+                                        title={(!event.valid ? event.errors.join("; ") : auditReason) ?? undefined}
                                         style={{
                                             background: transactionBackground(theme, direction),
-                                            boxShadow: auditReason ? `inset 4px 0 0 ${theme.warning}` : "none",
+                                            boxShadow: auditReason || !event.valid ? `inset 4px 0 0 ${theme.warning}` : "none",
                                         }}
                                     >
                                         <td style={{ padding: "11px 12px", borderBottom: `1px solid ${theme.border}` }}>
@@ -2436,16 +2529,44 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                                                         "negative"
                                                     :   "muted"
                                                 }
-                                                label={categoryValue ? transactionCategoryLabel(categoryValue) : event.type}
+                                                label={serverLogCategoryLabel(categoryValue)}
                                             />
-                                            <div style={{ ...smallMutedStyle(theme), marginTop: "4px" }}>{event.type}</div>
                                             {auditReason ?
                                                 <div style={{ marginTop: "5px" }}>
                                                     <Badge theme={theme} tone="warning" label="⚑ Audit" />
                                                 </div>
                                             :   null}
+                                            {!event.valid ?
+                                                <div style={{ marginTop: "5px" }}>
+                                                    <Badge theme={theme} tone="warning" label="Unreadable" />
+                                                </div>
+                                            :   null}
                                         </td>
-                                        <td style={{ padding: "11px 12px", borderBottom: `1px solid ${theme.border}` }}>{describeEvent(event)}</td>
+                                        <td style={{ padding: "11px 12px", borderBottom: `1px solid ${theme.border}` }}>
+                                            {event.valid ? describeEvent(event) : "Could not safely interpret this record. See Raw Records for the original."}
+                                            {!event.valid && event.errors.length > 0 ?
+                                                <details style={{ ...smallMutedStyle(theme), marginTop: "5px" }}>
+                                                    <summary style={{ cursor: "pointer" }}>Decode issues</summary>
+                                                    <ul style={{ paddingLeft: "18px", margin: "5px 0" }}>
+                                                        {event.errors.map((error, index) => <li key={index}>{error}</li>)}
+                                                    </ul>
+                                                </details>
+                                            : event.valid && event.effects.length > 1 ?
+                                                <details style={{ ...smallMutedStyle(theme), marginTop: "5px" }}>
+                                                    <summary style={{ cursor: "pointer" }}>{event.effects.length.toLocaleString()} wallet effects</summary>
+                                                    <ul style={{ paddingLeft: "18px", margin: "5px 0", maxHeight: "220px", overflowY: "auto" }}>
+                                                        {event.effects.slice(0, 100).map((effect, index) => (
+                                                            <li key={index}>
+                                                                <strong>{effect.displayName || effect.identityId}</strong>: {effect.assignment ? `Set to ${formatLilyMoneyCents(effect.balanceAfterCents)}`
+                                                                    : effect.deltaCents === null ? `Observed ${formatLilyMoneyCents(effect.balanceAfterCents)}`
+                                                                    : `${formatSignedCents(effect.deltaCents)} • balance ${formatLilyMoneyCents(effect.balanceAfterCents)}`}
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                    {event.effects.length > 100 ? "Showing the first 100 effects. See Raw Records for the complete payload." : null}
+                                                </details>
+                                            :   null}
+                                        </td>
                                         <td
                                             style={{
                                                 padding: "11px 12px",
@@ -2456,7 +2577,7 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                                                 color: moneyColor,
                                             }}
                                         >
-                                            {amountLabelForEvent(event, props.selectedIdentityId)}
+                                            {event.valid ? amountLabelForEvent(event, props.selectedIdentityId) : "—"}
                                         </td>
                                         <td
                                             style={{
@@ -2466,7 +2587,7 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                                                 whiteSpace: "nowrap",
                                             }}
                                         >
-                                            {balanceLabelForEvent(event, props.selectedIdentityId)}
+                                            {event.valid ? balanceLabelForEvent(event, props.selectedIdentityId) : "—"}
                                         </td>
                                     </tr>
                                 );
@@ -4184,14 +4305,21 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
     const navItems: {
         id: LilyMoneyWorkspacePage;
         label: string;
+        group?: string;
     }[] = [
         { id: "overview", label: "Overview" },
-        { id: "transactions", label: "Transactions" },
+        { id: "serverLogs", label: "Server Logs" },
         { id: "jobs", label: "Jobs" },
         { id: "graphs", label: "Graphs" },
-        { id: "raw", label: "Raw Records" },
+        { id: "auctions", label: "Auction House", group: "Administration" },
+        { id: "orders", label: "Orders" },
+        { id: "bounties", label: "Bounties" },
+        { id: "shop", label: "Server Shop" },
+        { id: "jobConfig", label: "Job Configuration" },
+        { id: "settings", label: "Money Settings" },
+        { id: "raw", label: "Raw Records", group: "Diagnostics" },
         { id: "database", label: "Database" },
-        { id: "addonInfo", label: "Addon Information" },
+        { id: "addonInfo", label: "Addon Information", group: "Help" },
     ];
 
     let content: JSX.Element;
@@ -4200,14 +4328,22 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
         case "overview":
             content = <OverviewPage theme={theme} analysis={analysis} database={database} result={props.result} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
             break;
-        case "transactions":
-            content = <TransactionsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
+        case "serverLogs":
+            content = <ServerLogsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
             break;
         case "jobs":
             content = <JobsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
             break;
         case "graphs":
             content = <GraphsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
+            break;
+        case "auctions":
+        case "orders":
+        case "bounties":
+        case "shop":
+        case "jobConfig":
+        case "settings":
+            content = <LilyMoneyAdminPage key={page} page={page} admin={props.result.adminData} names={props.result.nameDatabase} selectedIdentityId={effectiveIdentityId} loggingEnabled={props.result.loggingEnabled} />;
             break;
         case "raw":
             content = <RawRecordsPage theme={theme} analysis={analysis} database={database} selectedIdentityId={effectiveIdentityId} />;
@@ -4389,8 +4525,9 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                             const selected: boolean = page === item.id;
 
                             return (
+                                <_React.Fragment key={item.id}>
+                                {item.group ? <div class="lilymoney-nav-group-label">{item.group}</div> : null}
                                 <button
-                                    key={item.id}
                                     type="button"
                                     class={`sidebar_button lilymoney-nav-button${selected ? " active" : ""}`}
                                     onClick={(): void => void setPage(item.id)}
@@ -4421,6 +4558,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                                         />
                                     :   null}
                                 </button>
+                                </_React.Fragment>
                             );
                         })}
                     </div>
