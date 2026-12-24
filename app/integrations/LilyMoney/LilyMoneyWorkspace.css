@@ -124,26 +124,158 @@
     font-family: "Minecraft-Seven-v4", "Minecraft-Seven", sans-serif;
 } */
 
+/* Use the available content width, not the whole window width. That keeps
+   the overview usable when the sidebar is open or BWE is in a split view. */
+.lilymoney-overview {
+    container-type: inline-size;
+    min-width: 0;
+}
+
+.lilymoney-overview-metrics,
+.lilymoney-overview-secondary-metrics {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+
+.lilymoney-overview-metrics > *,
+.lilymoney-overview-secondary-metrics > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@container (min-width: 380px) {
+    .lilymoney-overview-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container (min-width: 600px) {
+    .lilymoney-overview-secondary-metrics {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@container (min-width: 800px) {
+    .lilymoney-overview-metrics {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
 .rankings-and-activity-grid-container {
+    min-width: 0;
     container-type: inline-size;
 }
 
 .rankings-and-activity-grid {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
     gap: 16px;
 }
 
-/* 780px+16px (add the right padding) */
-@container (min-width: 796px) {
+.rankings-and-activity-grid > * {
+    min-width: 0;
+}
+
+@container (min-width: 860px) {
     .rankings-and-activity-grid {
-        grid-template-columns: minmax(360px, 0.95fr) minmax(420px, 1.35fr);
+        grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr);
     }
 }
 
-@container (max-width: 795px) {
-    .rankings-and-activity-grid {
-        grid-template-columns: max(300px, 100%);
+.lilymoney-ranking-panel,
+.lilymoney-activity-panel {
+    container-type: inline-size;
+    min-width: 0;
+}
+
+.lilymoney-ranking-row {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 16px;
+}
+
+.lilymoney-ranking-value {
+    max-width: 11em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.lilymoney-activity-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    padding: 12px 16px;
+}
+
+.lilymoney-activity-type > span {
+    display: inline-block !important;
+    max-width: 12em;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    text-align: center;
+}
+
+@container (max-width: 430px) {
+    .lilymoney-activity-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
     }
+
+    .lilymoney-activity-type {
+        justify-self: start;
+    }
+
+}
+
+@container (max-width: 320px) {
+    .lilymoney-ranking-row {
+        grid-template-columns: 2rem minmax(0, 1fr);
+        gap: 4px 8px;
+    }
+
+    .lilymoney-ranking-value {
+        grid-column: 2;
+        text-align: left !important;
+        max-width: none;
+    }
+}
+
+.lilymoney-chart-scroll {
+    width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+}
+
+.lilymoney-chart-scroll > svg {
+    display: block;
+}
+
+.lilymoney-player-toolbar {
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.lilymoney-player-toolbar input,
+.lilymoney-player-toolbar select {
+    min-width: 0 !important;
+    max-width: 100% !important;
+}
+
+.lilymoney-scan-status {
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.lilymoney-scan-error {
+    flex: 0 0 auto;
+    margin: 8px 16px 0;
+    min-width: 0;
 }
 
 @media (max-width: 1200px) {

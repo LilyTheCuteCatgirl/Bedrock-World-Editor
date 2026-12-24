@@ -1,6 +1,5 @@
 import type { JSX, RefObject } from "preact";
 import _React, { useEffect, useMemo, useRef, useState } from "preact/compat";
-import { useDebounce } from "use-debounce";
 
 import { analyzeLilyMoneyDatabase, formatLilyMoneyCents, type LilyMoneyAnalysis, type LilyMoneyPlayerAnalysis } from "./LilyMoneyAnalysis";
 import { assembleLilyMoneyDatabase, type LilyMoneyDatabase } from "./LilyMoneyDatabase";
@@ -8,6 +7,7 @@ import type { LilyMoneyDiscoveryResult, LilyMoneyPropertySummary, LilyMoneyStora
 import type { LilyMoneyEventEffect, ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 import LilyMoneyAddonInfo from "./LilyMoneyAddonInfo";
+import { buildBalanceStepPaths, compressJobActivity, type BalancePoint, type JobActivityRow } from "./LilyMoneyViewUtils";
 import "./LilyMoneyWorkspace.css";
 import { useElementSize } from "../../reactUtilFuncs";
 import { measureTextWidth } from "../../../src/utils/miscUtils";
@@ -17,6 +17,8 @@ export type LilyMoneyWorkspacePage = "overview" | "transactions" | "jobs" | "gra
 interface LilyMoneyWorkspaceProps {
     result: LilyMoneyDiscoveryResult;
     progress: string;
+    scanning: boolean;
+    scanError: string | null;
     onBack(this: void): void;
     onRescan(this: void): void;
 }
@@ -39,12 +41,6 @@ interface WorkspaceTheme {
     blue: string;
     teal: string;
     shadow: string;
-}
-
-interface BalancePoint {
-    recordId: number;
-    timestamp: number;
-    balanceCents: number;
 }
 
 interface BalanceTimeline {
@@ -80,20 +76,6 @@ interface JobSourceAggregate {
     quantity: number;
     rewardGroups: number;
     lastTimestamp: number;
-}
-
-interface JobActivityRow {
-    key: string;
-    recordId: number | null;
-    timestamp: number;
-    identityId: string;
-    playerName: string;
-    jobId: string;
-    action: string;
-    sourceId: string;
-    quantity: number;
-    amountCents: number;
-    current: boolean;
 }
 
 interface MoneySourceRow {
@@ -183,6 +165,7 @@ const BWE_THEME: WorkspaceTheme = {
 };
 
 const PAGE_SIZE = 100;
+const RANKING_LIMIT = 10;
 
 function panelStyle(theme: WorkspaceTheme): Record<string, string> {
     return {
@@ -447,9 +430,17 @@ function eventEffectForPlayer(event: ParsedLilyMoneyEvent, identityId: string): 
 
 function playerBalanceTimeline(analysis: LilyMoneyAnalysis, selectedIdentityId: string): BalanceTimeline {
     if (selectedIdentityId === "all") {
-        const points: BalancePoint[] = [];
+        const segments: BalancePoint[][] = [];
+        let points: BalancePoint[] = [];
+        let pointCount = 0;
 
         for (const event of analysis.events) {
+            if (event.type === "LOGGING_DISABLED" || event.type === "LOGGING_ENABLED") {
+                if (points.length > 0) segments.push(points);
+                points = [];
+                continue;
+            }
+
             if (event.type !== "FULL_BALANCE_CHECKPOINT") continue;
 
             const balances: number[] = event.fullCheckpointRows
@@ -463,11 +454,13 @@ function playerBalanceTimeline(analysis: LilyMoneyAnalysis, selectedIdentityId: 
                 timestamp: event.record.timestamp,
                 balanceCents: balances.reduce((sum: number, value: number): number => sum + value, 0),
             });
+            pointCount++;
         }
+        if (points.length > 0) segments.push(points);
 
         return {
-            segments: points.length > 0 ? [points] : [],
-            pointCount: points.length,
+            segments,
+            pointCount,
             cleanOfflineSpans: 0,
         };
     }
@@ -596,7 +589,6 @@ function playerBalanceTimeline(analysis: LilyMoneyAnalysis, selectedIdentityId: 
 }
 
 function balanceChartMarkers(analysis: LilyMoneyAnalysis, selectedIdentityId: string): ChartMarker[] {
-    if (selectedIdentityId === "all") return [];
 
     const markers: ChartMarker[] = [];
 
@@ -619,7 +611,7 @@ function balanceChartMarkers(analysis: LilyMoneyAnalysis, selectedIdentityId: st
             continue;
         }
 
-        if (!eventMatchesPlayer(event, selectedIdentityId)) continue;
+        if (selectedIdentityId === "all" || !eventMatchesPlayer(event, selectedIdentityId)) continue;
 
         if (event.type === "PLAYER_JOIN") {
             markers.push({
@@ -657,6 +649,11 @@ function netLoggedFlowPoints(analysis: LilyMoneyAnalysis, selectedIdentityId: st
 
         if (eventDelta === 0) continue;
 
+        if (points.length === 0) {
+            // Net flow starts at zero; unlike absolute balance history, its
+            // pre-transaction value is known, including for the first event.
+            points.push({ recordId: event.record.id, timestamp: event.record.timestamp, balanceCents: 0 });
+        }
         cumulative += eventDelta;
         points.push({
             recordId: event.record.id,
@@ -668,22 +665,7 @@ function netLoggedFlowPoints(analysis: LilyMoneyAnalysis, selectedIdentityId: st
     return points;
 }
 
-function sampleBalancePoints(points: BalancePoint[], maximum: number = 420): BalancePoint[] {
-    if (points.length <= maximum) return points;
-
-    const result: BalancePoint[] = [];
-    const lastIndex: number = points.length - 1;
-
-    for (let index: number = 0; index < maximum; index++) {
-        const sourceIndex: number = Math.round((index / (maximum - 1)) * lastIndex);
-        const point = points[sourceIndex];
-        if (point) result.push(point);
-    }
-
-    return result;
-}
-
-function TimeSeriesChart(props: {
+interface TimeSeriesChartProps {
     theme: WorkspaceTheme;
     title: string;
     subtitle: string;
@@ -691,16 +673,13 @@ function TimeSeriesChart(props: {
     emptyText: string;
     xMode: "time" | "events";
     markers?: ChartMarker[];
-}): JSX.Element {
+}
+
+function TimeSeriesChart(props: TimeSeriesChartProps): JSX.Element {
     const theme = props.theme;
     const nonEmptySegments = props.segments.filter((segment: BalancePoint[]): boolean => segment.length > 0);
-    const perSegmentMaximum = Math.max(90, Math.floor(600 / Math.max(1, nonEmptySegments.length)));
-    const sampledSegments: BalancePoint[][] = nonEmptySegments.map((segment: BalancePoint[]): BalancePoint[] =>
-        sampleBalancePoints(segment, perSegmentMaximum)
-    );
-    const sampled: BalancePoint[] = sampledSegments.flat();
 
-    if (sampled.length === 0) {
+    if (nonEmptySegments.length === 0) {
         return (
             <div
                 style={{
@@ -721,18 +700,38 @@ function TimeSeriesChart(props: {
         );
     }
 
-    const elementRef: RefObject<SVGSVGElement> = useRef<SVGSVGElement>(null);
-    const [currentElementWidth, _currentElementHeight] = useElementSize(elementRef);
+    return <TimeSeriesPlot {...props} segments={nonEmptySegments} />;
+}
 
-    const values: number[] = sampled.map((point: BalancePoint): number => point.balanceCents);
-    const axis = niceMoneyAxis(Math.min(...values), Math.max(...values));
+function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
+    const theme = props.theme;
+    const elementRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+    const [currentElementWidth] = useElementSize(elementRef);
+    const points = props.segments.flat();
+
+    // Keep every observation, including short-lived peaks and dips. SVG paths
+    // avoid a DOM node for every step and avoid misleading sampled transitions.
+    let minimumBalance = Infinity;
+    let maximumBalance = -Infinity;
+    let minimumTime = Infinity;
+    let maximumTime = -Infinity;
+    const eventIndexes = new Map<BalancePoint, number>();
+    for (let index = 0; index < points.length; index++) {
+        const point = points[index]!;
+        minimumBalance = Math.min(minimumBalance, point.balanceCents);
+        maximumBalance = Math.max(maximumBalance, point.balanceCents);
+        minimumTime = Math.min(minimumTime, point.timestamp);
+        maximumTime = Math.max(maximumTime, point.timestamp);
+        if (props.xMode === "events") eventIndexes.set(point, index);
+    }
+    const axis = niceMoneyAxis(minimumBalance, maximumBalance);
     const yTicks: number[] = [...axis.ticks].reverse();
 
     const yLabelFont = "13px sans-serif";
     const widestYLabel: number = Math.max(...yTicks.map((t: number): number => measureTextWidth(formatLilyMoneyCents(Math.round(t)), yLabelFont)));
 
     const minWidth: number = 105 + widestYLabel + 18 + 10;
-    const width: number = Math.max(currentElementWidth, minWidth); /* 500 */ /* 1000 */
+    const width: number = Math.max(Math.floor(currentElementWidth), minWidth);
     const remainingWidthForRightMargin: number = width - 105 - widestYLabel - 10;
     const height = 315;
     const right: number =
@@ -757,9 +756,8 @@ function TimeSeriesChart(props: {
     const xSpan: number = width - left - right;
     const ySpan: number = height - top - bottom;
 
-    const minimumTime = Math.min(...sampled.map((point: BalancePoint): number => point.timestamp));
-    const maximumTime = Math.max(...sampled.map((point: BalancePoint): number => point.timestamp));
-    const timeSpan = Math.max(1, maximumTime - minimumTime);
+    const timeSpan = maximumTime - minimumTime;
+    const timeX = (timestamp: number): number => timeSpan === 0 ? left + xSpan / 2 : left + ((timestamp - minimumTime) / timeSpan) * xSpan;
     const visibleMarkers: ChartMarker[] = (props.markers ?? [])
         .filter((marker: ChartMarker): boolean => marker.timestamp >= minimumTime && marker.timestamp <= maximumTime)
         .slice(-60);
@@ -769,24 +767,18 @@ function TimeSeriesChart(props: {
         : marker.tone === "leave" ? theme.warning
         : theme.danger;
 
-    const eventIndexes = new Map<BalancePoint, number>();
-    sampled.forEach((point: BalancePoint, index: number): void => {
-        eventIndexes.set(point, index);
-    });
-
     const pointX = (point: BalancePoint): number => {
-        if (props.xMode === "time") {
-            return left + ((point.timestamp - minimumTime) / timeSpan) * xSpan;
-        }
+        if (props.xMode === "time") return timeX(point.timestamp);
 
         const index = eventIndexes.get(point) ?? 0;
-        return sampled.length === 1 ? left + xSpan / 2 : left + (index / (sampled.length - 1)) * xSpan;
+        return points.length === 1 ? left + xSpan / 2 : left + (index / (points.length - 1)) * xSpan;
     };
 
     const pointY = (point: BalancePoint): number => top + ((maximum - point.balanceCents) / range) * ySpan;
 
-    const first = sampled[0]!;
-    const last = sampled[sampled.length - 1]!;
+    const paths = buildBalanceStepPaths(props.segments, pointX, pointY);
+    const first = points[0]!;
+    const last = points[points.length - 1]!;
     const zeroY = minimum < 0 && maximum > 0 ? top + ((maximum - 0) / range) * ySpan : null;
     // const xTicks = Array.from({ length: 5 }, (_: unknown, index: number): number => index / 4);
     const remainingGraphWidth: number = width - left - right;
@@ -795,15 +787,24 @@ function TimeSeriesChart(props: {
         : remainingGraphWidth < 450 ? 3
         : remainingGraphWidth < 600 ? 4
         : 5;
-    const xTicks: number[] = Array.from({ length: tickCount }, (_: unknown, i: number): number => i / (tickCount - 1));
+    const axisTickCount = props.xMode === "events" ? Math.min(tickCount, points.length) : tickCount;
+    const xTicks: number[] =
+        (props.xMode === "time" && timeSpan === 0) || points.length === 1 ?
+            [0.5]
+        :   Array.from({ length: axisTickCount }, (_: unknown, i: number): number => {
+                const ratio = i / (axisTickCount - 1);
+                return props.xMode === "events" ? Math.round(ratio * (points.length - 1)) / (points.length - 1) : ratio;
+            });
 
     return (
-        <div style={{ ...panelStyle(theme), padding: "16px", minHeight: "360px", minWidth: "min-content" }}>
+        <div style={{ ...panelStyle(theme), padding: "16px", minHeight: "360px", minWidth: 0 }}>
             <div
                 style={{
                     display: "flex",
                     justifyContent: "space-between",
                     gap: "16px",
+                    flexWrap: "wrap",
+                    overflowWrap: "anywhere",
                     marginBottom: "8px",
                 }}
             >
@@ -847,131 +848,112 @@ function TimeSeriesChart(props: {
                 :   null}
             </div>
 
-            <svg
-                viewBox={`0 0 ${width} ${height}`}
-                preserveAspectRatio="xMidYMid meet"
-                style={{ width: "100%", height: `${height}px`, minWidth: `${minWidth}px`, overflow: "visible", marginTop: "4px" }}
-                aria-label={props.title}
-                ref={elementRef}
-            >
-                {yTicks.map((tick: number, index: number): JSX.Element => {
-                    const y = top + (index / (yTicks.length - 1)) * ySpan;
-                    return (
-                        <g key={`y-${index}`}>
-                            <line
-                                x1={left}
-                                y1={y}
-                                x2={width - right}
-                                y2={y}
-                                stroke={index === 0 || index === yTicks.length - 1 ? theme.borderStrong : theme.border}
-                                stroke-width="1"
-                                shape-rendering="crispEdges"
-                            />
-                            <text x={left - 10} y={y + 4} text-anchor="end" fill={theme.muted} font-size="13">
-                                {formatLilyMoneyCents(Math.round(tick))}
-                            </text>
-                        </g>
-                    );
-                })}
-
-                {xTicks.map((ratio: number, index: number): JSX.Element => {
-                    const x = left + ratio * xSpan;
-                    const label =
-                        props.xMode === "time" ?
-                            formatAxisWhen(Math.round(minimumTime + ratio * timeSpan), timeSpan)
-                        :   `${Math.round(ratio * Math.max(0, sampled.length - 1)).toLocaleString()}`;
-                    return (
-                        <g key={`x-${index}`}>
-                            <line x1={x} y1={top} x2={x} y2={top + ySpan} stroke={theme.border} stroke-width="1" opacity="0.45" shape-rendering="crispEdges" />
-                            <text
-                                x={x}
-                                y={height - 18}
-                                text-anchor={
-                                    index === 0 ? "start"
-                                    : index === xTicks.length - 1 ?
-                                        "end"
-                                    :   "middle"
-                                }
-                                fill={theme.muted}
-                                font-size="12"
-                            >
-                                {label}
-                            </text>
-                        </g>
-                    );
-                })}
-
-                {zeroY !== null ?
-                    <line x1={left} y1={zeroY} x2={width - right} y2={zeroY} stroke={theme.muted} stroke-width="1.2" stroke-dasharray="6 5" />
-                :   null}
-
-                {props.xMode === "time" ?
-                    visibleMarkers.map((marker: ChartMarker, index: number): JSX.Element => {
-                        const x = left + ((marker.timestamp - minimumTime) / timeSpan) * xSpan;
+            <div class="lilymoney-chart-scroll" ref={elementRef}>
+                <svg
+                    viewBox={`0 0 ${width} ${height}`}
+                    preserveAspectRatio="xMidYMid meet"
+                    style={{ width: "100%", height: `${height}px`, minWidth: `${minWidth}px`, overflow: "visible", marginTop: "4px" }}
+                    aria-label={props.title}
+                >
+                    {yTicks.map((tick: number, index: number): JSX.Element => {
+                        const y = top + (index / (yTicks.length - 1)) * ySpan;
                         return (
-                            <g key={`${marker.timestamp}-${marker.label}-${index}`}>
+                            <g key={`y-${index}`}>
                                 <line
-                                    x1={x}
-                                    y1={top}
-                                    x2={x}
-                                    y2={top + ySpan}
-                                    stroke={markerColor(marker)}
-                                    stroke-width="1.5"
-                                    stroke-dasharray={marker.tone === "logging" ? "3 4" : "5 5"}
-                                    opacity="0.8"
-                                >
-                                    <title>{`${marker.label} • ${formatWhen(marker.timestamp)}`}</title>
-                                </line>
-                                <rect x={x - 3} y={top + 2} width="6" height="6" fill={markerColor(marker)}>
-                                    <title>{`${marker.label} • ${formatWhen(marker.timestamp)}`}</title>
-                                </rect>
+                                    x1={left}
+                                    y1={y}
+                                    x2={width - right}
+                                    y2={y}
+                                    stroke={index === 0 || index === yTicks.length - 1 ? theme.borderStrong : theme.border}
+                                    stroke-width="1"
+                                    shape-rendering="crispEdges"
+                                />
+                                <text x={left - 10} y={y + 4} text-anchor="end" fill={theme.muted} font-size="13">
+                                    {formatLilyMoneyCents(Math.round(tick))}
+                                </text>
                             </g>
                         );
-                    })
-                :   null}
+                    })}
 
-                {sampledSegments.map(
-                    (segment: BalancePoint[], segmentIndex: number): JSX.Element => (
-                        <g key={`segment-${segmentIndex}`}>
-                            {segment.length === 1 ?
-                                <rect x={pointX(segment[0]!) - 4} y={pointY(segment[0]!) - 4} width="8" height="8" fill={theme.accent} />
-                            :   null}
+                    {xTicks.map((ratio: number, index: number): JSX.Element => {
+                        const x = left + ratio * xSpan;
+                        const label =
+                            props.xMode === "time" ?
+                                formatAxisWhen(Math.round(minimumTime + ratio * timeSpan), timeSpan)
+                            :   Math.round(ratio * Math.max(0, points.length - 1)).toLocaleString();
+                        return (
+                            <g key={`x-${index}`}>
+                                <line x1={x} y1={top} x2={x} y2={top + ySpan} stroke={theme.border} stroke-width="1" opacity="0.45" shape-rendering="crispEdges" />
+                                <text
+                                    x={x}
+                                    y={height - 18}
+                                    text-anchor={
+                                        xTicks.length === 1 ? "middle"
+                                        : index === 0 ? "start"
+                                        : index === xTicks.length - 1 ?
+                                            "end"
+                                        :   "middle"
+                                    }
+                                    fill={theme.muted}
+                                    font-size="12"
+                                >
+                                    {label}
+                                </text>
+                            </g>
+                        );
+                    })}
 
-                            {segment.slice(0, -1).map((point: BalancePoint, index: number): JSX.Element => {
-                                const next = segment[index + 1]!;
-                                const directionColor =
-                                    next.balanceCents > point.balanceCents ? theme.positive
-                                    : next.balanceCents < point.balanceCents ? theme.negative
-                                    : theme.muted;
+                    {zeroY !== null ?
+                        <line x1={left} y1={zeroY} x2={width - right} y2={zeroY} stroke={theme.muted} stroke-width="1.2" stroke-dasharray="6 5" />
+                    :   null}
 
-                                return (
+                    {props.xMode === "time" ?
+                        visibleMarkers.map((marker: ChartMarker, index: number): JSX.Element => {
+                            const x = timeX(marker.timestamp);
+                            return (
+                                <g key={`${marker.timestamp}-${marker.label}-${index}`}>
                                     <line
-                                        key={`${segmentIndex}-${point.recordId}-${index}`}
-                                        x1={pointX(point)}
-                                        y1={pointY(point)}
-                                        x2={pointX(next)}
-                                        y2={pointY(next)}
-                                        stroke={directionColor}
-                                        stroke-width="3"
-                                        stroke-linecap="square"
-                                    />
-                                );
-                            })}
-                        </g>
-                    )
-                )}
-            </svg>
+                                        x1={x}
+                                        y1={top}
+                                        x2={x}
+                                        y2={top + ySpan}
+                                        stroke={markerColor(marker)}
+                                        stroke-width="1.5"
+                                        stroke-dasharray={marker.tone === "logging" ? "3 4" : "5 5"}
+                                        opacity="0.8"
+                                    >
+                                        <title>{`${marker.label} • ${formatWhen(marker.timestamp)}`}</title>
+                                    </line>
+                                    <rect x={x - 3} y={top + 2} width="6" height="6" fill={markerColor(marker)}>
+                                        <title>{`${marker.label} • ${formatWhen(marker.timestamp)}`}</title>
+                                    </rect>
+                                </g>
+                            );
+                        })
+                    :   null}
+
+                    <g fill="none" stroke-width="3" stroke-linecap="round">
+                        <path d={paths.flat} stroke={theme.muted} />
+                        <path d={paths.gain} stroke={theme.positive} />
+                        <path d={paths.loss} stroke={theme.negative} />
+                    </g>
+                    {paths.singletons.map((point: BalancePoint, index: number): JSX.Element => (
+                        <rect key={`single-${point.recordId}-${index}`} x={pointX(point) - 4} y={pointY(point) - 4} width="8" height="8" fill={theme.accent} />
+                    ))}
+                </svg>
+            </div>
 
             <div
                 style={{
                     display: "flex",
                     justifyContent: "space-between",
-                    gap: "16px",
+                    flexWrap: "wrap",
+                    gap: "8px 16px",
                     ...smallMutedStyle(theme),
                 }}
             >
                 <span>{formatShortWhen(first.timestamp)}</span>
-                <span>{sampled.length.toLocaleString()} plotted points</span>
+                <span>{points.length.toLocaleString()} plotted points</span>
                 <span>{formatShortWhen(last.timestamp)}</span>
             </div>
         </div>
@@ -1293,7 +1275,7 @@ function RecentActivity(props: { theme: WorkspaceTheme; events: ParsedLilyMoneyE
         .reverse();
 
     return (
-        <div style={{ ...panelStyle(theme), overflow: "hidden" }}>
+        <div class="lilymoney-activity-panel" style={{ ...panelStyle(theme), overflow: "hidden" }}>
             <div style={{ padding: "16px 18px", borderBottom: `1px solid ${theme.border}` }}>
                 <div style={{ fontWeight: 680 }}>Recent Activity</div>
                 <div style={smallMutedStyle(theme)}>Newest saved activity first</div>
@@ -1305,21 +1287,18 @@ function RecentActivity(props: { theme: WorkspaceTheme; events: ParsedLilyMoneyE
                     (event: ParsedLilyMoneyEvent): JSX.Element => (
                         <div
                             key={event.record.id}
-                            style={{
-                                display: "grid",
-                                gridTemplateColumns: "76px minmax(0, 1fr) auto",
-                                gap: "12px",
-                                alignItems: "center",
-                                padding: "12px 18px",
-                                borderBottom: `1px solid ${theme.border}`,
-                            }}
+                            class="lilymoney-activity-row"
+                            style={{ borderBottom: `1px solid ${theme.border}` }}
                         >
-                            <code style={{ color: theme.muted }}>#{event.record.id}</code>
                             <div style={{ minWidth: 0 }}>
                                 <div style={{ overflowWrap: "anywhere" }}>{describeEvent(event)}</div>
-                                <div style={smallMutedStyle(theme)}>{formatWhen(event.record.timestamp)}</div>
+                                <div style={{ ...smallMutedStyle(theme), overflowWrap: "anywhere" }}>
+                                    <code>#{event.record.id}</code> • {formatWhen(event.record.timestamp)}
+                                </div>
                             </div>
-                            <Badge theme={theme} tone="muted" label={event.type} />
+                            <div class="lilymoney-activity-type">
+                                <Badge theme={theme} tone="muted" label={friendlyEventType(event.type)} />
+                            </div>
                         </div>
                     )
                 )
@@ -1336,7 +1315,7 @@ function TopBalances(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis
         }))
         .filter((row): row is { player: LilyMoneyPlayerAnalysis; balance: number } => row.balance !== null)
         .sort((a, b): number => b.balance - a.balance)
-        .slice(0, 8);
+        .slice(0, RANKING_LIMIT);
 
     return (
         <div style={{ ...panelStyle(props.theme), overflow: "hidden" }}>
@@ -1777,10 +1756,10 @@ function RankingPanel(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
         })
         .filter((row): boolean => Number.isFinite(row.value))
         .sort((a, b): number => b.value - a.value || a.player.displayName.localeCompare(b.player.displayName))
-        .slice(0, 8);
+        .slice(0, RANKING_LIMIT);
 
     return (
-        <div style={{ ...panelStyle(props.theme), overflow: "hidden" }}>
+        <div class="lilymoney-ranking-panel" style={{ ...panelStyle(props.theme), overflow: "hidden" }}>
             <div
                 style={{
                     padding: "14px 16px",
@@ -1794,13 +1773,14 @@ function RankingPanel(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
             >
                 <div>
                     <div style={{ fontWeight: 680 }}>Rankings</div>
-                    <div style={smallMutedStyle(props.theme)}>Compare players without adding separate leaderboards</div>
+                    <div style={smallMutedStyle(props.theme)}>Top {RANKING_LIMIT} players by selected metric</div>
                 </div>
                 <select
                     class="search-mode-dropdown lilymoney-select"
                     value={metric}
                     onChange={(event: Event): void => void setMetric((event.currentTarget as HTMLSelectElement).value as typeof metric)}
-                    style={{ ...controlStyle(props.theme), minWidth: "160px" }}
+                    style={{ ...controlStyle(props.theme), minWidth: "0", maxWidth: "100%" }}
+                    aria-label="Ranking metric"
                 >
                     <option value="balance">Balance</option>
                     <option value="moneyMoved">Money moved</option>
@@ -1809,25 +1789,20 @@ function RankingPanel(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
                     <option value="audit">Audit flags</option>
                 </select>
             </div>
+            {rows.length === 0 ? <div style={{ padding: "24px", color: props.theme.muted }}>No players with this metric.</div> : null}
             {rows.map(
                 (row, index: number): JSX.Element => (
                     <div
                         key={row.player.identityId || row.player.displayName}
-                        style={{
-                            display: "grid",
-                            gridTemplateColumns: "38px minmax(0, 1fr) auto",
-                            gap: "10px",
-                            alignItems: "center",
-                            padding: "10px 16px",
-                            borderBottom: `1px solid ${props.theme.border}`,
-                        }}
+                        class="lilymoney-ranking-row"
+                        style={{ borderBottom: `1px solid ${props.theme.border}` }}
                     >
                         <div style={{ color: props.theme.muted }}>#{index + 1}</div>
-                        <div>
+                        <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                             <div style={{ fontWeight: 600 }}>{row.player.displayName}</div>
                             <div style={smallMutedStyle(props.theme)}>Identity {row.player.identityId || "unknown"}</div>
                         </div>
-                        <div style={{ textAlign: "right", fontWeight: 680 }}>
+                        <div class="lilymoney-ranking-value" style={{ textAlign: "right", fontWeight: 680 }}>
                             {metric === "audit" ?
                                 <>
                                     <span style={{ color: row.value > 0 ? props.theme.warning : props.theme.muted }}>
@@ -2150,7 +2125,7 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
     const medianBalance = medianCents(checkpointBalances);
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div class="lilymoney-overview" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
             <div>
                 <h2 style={{ margin: 0 }}>{selectedPlayer ? selectedPlayer.displayName : "Economy Overview"}</h2>
                 <div style={{ ...smallMutedStyle(theme), marginTop: "4px" }}>
@@ -2161,14 +2136,7 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
                 </div>
             </div>
 
-            <div
-                style={{
-                    display: "grid",
-                    // gridTemplateColumns: "minmax(240px, 1.35fr) repeat(3, minmax(170px, 1fr))",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
-                    gap: "12px",
-                }}
-            >
+            <div class="lilymoney-overview-metrics">
                 <MetricCard
                     theme={theme}
                     title={selectedPlayer ? "Balance" : "Total Balance"}
@@ -2193,12 +2161,38 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
                 <MetricCard theme={theme} title="Spending" value={formatLilyMoneyCents(spending)} detail="Money paid or spent" accent={theme.negative} />
             </div>
 
+            {props.selectedIdentityId === "all" ?
+                <div class="lilymoney-overview-secondary-metrics">
+                    <MetricCard
+                        theme={theme}
+                        title="Average Balance"
+                        value={formatLilyMoneyCents(averageBalance)}
+                        detail="Latest full checkpoint"
+                        accent={theme.blue}
+                    />
+                    <MetricCard
+                        theme={theme}
+                        title="Median Balance"
+                        value={formatLilyMoneyCents(medianBalance)}
+                        detail="Latest full checkpoint"
+                        accent={theme.teal}
+                    />
+                    <MetricCard
+                        theme={theme}
+                        title="Exact Server Change"
+                        value={formatLilyMoneyCents(exactServerChange)}
+                        detail={`${checkpointRows.length.toLocaleString()} full checkpoint${checkpointRows.length === 1 ? "" : "s"}`}
+                        accent={exactServerChange !== null && exactServerChange < 0 ? theme.negative : theme.positive}
+                    />
+                </div>
+            :   null}
+
             <TimeSeriesChart
                 theme={theme}
                 title="Balance History"
                 subtitle={
                     props.selectedIdentityId === "all" ?
-                        "Exact totals from full balance checkpoints"
+                        "Last observed total at each full checkpoint; changes between checkpoints are unknown"
                     :   `${balanceTimeline.pointCount.toLocaleString()} exact observations • ${balanceTimeline.cleanOfflineSpans.toLocaleString()} offline span${balanceTimeline.cleanOfflineSpans === 1 ? "" : "s"} shown flat`
                 }
                 segments={balanceTimeline.segments}
@@ -2213,45 +2207,8 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
 
             {props.selectedIdentityId === "all" ?
                 <>
-                    <div
-                        style={{
-                            display: "grid",
-                            // gridTemplateColumns: "repeat(3, minmax(180px, 1fr))",
-                            gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                            gap: "12px",
-                        }}
-                    >
-                        <MetricCard
-                            theme={theme}
-                            title="Average Balance"
-                            value={formatLilyMoneyCents(averageBalance)}
-                            detail="Latest full checkpoint"
-                            accent={theme.blue}
-                        />
-                        <MetricCard
-                            theme={theme}
-                            title="Median Balance"
-                            value={formatLilyMoneyCents(medianBalance)}
-                            detail="Latest full checkpoint"
-                            accent={theme.teal}
-                        />
-                        <MetricCard
-                            theme={theme}
-                            title="Exact Server Change"
-                            value={formatLilyMoneyCents(exactServerChange)}
-                            detail={`${checkpointRows.length.toLocaleString()} full checkpoint${checkpointRows.length === 1 ? "" : "s"}`}
-                            accent={exactServerChange !== null && exactServerChange < 0 ? theme.negative : theme.positive}
-                        />
-                    </div>
                     <div class="rankings-and-activity-grid-container">
-                        <div
-                            class="rankings-and-activity-grid"
-                            // style={{
-                            //     display: "grid",
-                            //     gridTemplateColumns: "minmax(360px, 0.95fr) minmax(420px, 1.35fr)",
-                            //     gap: "16px",
-                            // }}
-                        >
+                        <div class="rankings-and-activity-grid">
                             <RankingPanel theme={theme} analysis={props.analysis} metricsById={allMetrics} />
                             <RecentActivity theme={theme} events={props.analysis.events} selectedIdentityId={props.selectedIdentityId} />
                         </div>
@@ -2741,6 +2698,7 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
     const data = useMemo(() => buildJobData(props.analysis, props.selectedIdentityId), [props.analysis, props.selectedIdentityId]);
     const [jobFilter, setJobFilter] = useState<string>("all");
     const [search, setSearch] = useState<string>("");
+    const [compressed, setCompressed] = useState<boolean>(false);
     const [pageIndex, setPageIndex] = useState<number>(0);
 
     useEffect((): void => {
@@ -2749,7 +2707,7 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
         setPageIndex(0);
     }, [props.selectedIdentityId]);
 
-    useEffect((): void => void setPageIndex(0), [jobFilter, search]);
+    useEffect((): void => void setPageIndex(0), [jobFilter, search, compressed]);
 
     const totalRewards = data.jobs.reduce((sum, job): number => sum + job.amountCents, 0);
     const totalQuantity = data.jobs.reduce((sum, job): number => sum + job.quantity, 0);
@@ -2757,16 +2715,20 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
     const topJob = data.jobs[0] ?? null;
     const selectedSourceRows = data.sources.filter((source: JobSourceAggregate): boolean => jobFilter === "all" || source.jobId === jobFilter);
 
-    const query = search.trim().toLocaleLowerCase();
-    const filteredActivity = data.activity.filter((row: JobActivityRow): boolean => {
-        if (jobFilter !== "all" && row.jobId !== jobFilter) return false;
-        if (!query) return true;
-        return `${row.playerName} ${row.jobId} ${row.action} ${row.sourceId}`.toLocaleLowerCase().includes(query);
-    });
+    const filteredActivity = useMemo((): JobActivityRow[] => {
+        const words = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+        return data.activity.filter((row: JobActivityRow): boolean => {
+            if (jobFilter !== "all" && row.jobId !== jobFilter) return false;
+            if (words.length === 0) return true;
+            const source = `${row.playerName} ${row.jobId} ${row.action} ${row.sourceId} ${prettifyIdentifier(row.jobId)} ${prettifyIdentifier(row.action)} ${prettifyIdentifier(row.sourceId)}`.toLocaleLowerCase();
+            return words.every((word): boolean => source.includes(word));
+        });
+    }, [data.activity, jobFilter, search]);
+    const activityRows = useMemo(() => compressed ? compressJobActivity(filteredActivity) : filteredActivity, [compressed, filteredActivity]);
 
-    const pageCount = Math.max(1, Math.ceil(filteredActivity.length / PAGE_SIZE));
+    const pageCount = Math.max(1, Math.ceil(activityRows.length / PAGE_SIZE));
     const safePage = Math.min(pageIndex, pageCount - 1);
-    const visible = filteredActivity.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+    const visible = activityRows.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -2882,6 +2844,19 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
                     onInput={(event: Event): void => void setSearch((event.currentTarget as HTMLInputElement).value)}
                     style={{ ...controlStyle(theme), flex: "1 1 280px", minWidth: "220px" }}
                 />
+                <button
+                    type="button"
+                    class="lilymoney-mc-button"
+                    aria-pressed={compressed}
+                    onClick={(): void => {
+                        setCompressed((current: boolean): boolean => !current);
+                        setPageIndex(0);
+                    }}
+                    style={buttonStyle(theme, compressed)}
+                    title="Combine matching rewards per player, job, action and source"
+                >
+                    {compressed ? "Compress: On" : "Compress: Off"}
+                </button>
                 {search || jobFilter !== "all" ?
                     <button
                         type="button"
@@ -2896,17 +2871,19 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
                     </button>
                 :   null}
                 <div style={{ ...smallMutedStyle(theme), marginLeft: "auto" }}>
-                    {filteredActivity.length.toLocaleString()} activit{filteredActivity.length === 1 ? "y" : "ies"}
+                    {compressed ?
+                        `${activityRows.length.toLocaleString()} combined row${activityRows.length === 1 ? "" : "s"} · ${filteredActivity.length.toLocaleString()} reward group${filteredActivity.length === 1 ? "" : "s"}`
+                    :   `${filteredActivity.length.toLocaleString()} activit${filteredActivity.length === 1 ? "y" : "ies"}`}
                 </div>
             </div>
 
             {visible.length === 0 ?
                 <EmptyState theme={theme} title="No matching job activity" detail="Try clearing the search or selecting another job." />
             :   <div style={{ ...panelStyle(theme), overflow: "auto" }}>
-                    <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "900px" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", minWidth: compressed ? "780px" : "900px" }}>
                         <thead>
                             <tr style={{ background: theme.panelAlt }}>
-                                {["Date", "Player", "Job", "Action", "Source", "Quantity", "Reward", "State"].map(
+                                {[compressed ? "Groups" : "Date", "Player", "Job", "Action", "Source", "Quantity", "Reward", "State"].map(
                                     (heading: string): JSX.Element => (
                                         <th
                                             key={heading}
@@ -2930,13 +2907,22 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
                         </thead>
                         <tbody>
                             {visible.map(
-                                (row: JobActivityRow): JSX.Element => (
+                                (row): JSX.Element => (
                                     <tr key={row.key}>
                                         <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}`, whiteSpace: "nowrap" }}>
-                                            {formatShortWhen(row.timestamp)}
-                                            {row.recordId !== null ?
-                                                <div style={smallMutedStyle(theme)}>record #{row.recordId}</div>
-                                            :   null}
+                                            {"historyGroups" in row ?
+                                                <>
+                                                    {(row.historyGroups + row.currentGroups).toLocaleString()}
+                                                    <div style={smallMutedStyle(theme)}>
+                                                        {row.historyGroups.toLocaleString()} saved · {row.currentGroups.toLocaleString()} pending
+                                                    </div>
+                                                </>
+                                            :   <>
+                                                    {formatShortWhen(row.timestamp)}
+                                                    {row.recordId !== null ?
+                                                        <div style={smallMutedStyle(theme)}>record #{row.recordId}</div>
+                                                    :   null}
+                                                </>}
                                         </td>
                                         <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}` }}>{row.playerName}</td>
                                         <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}` }}>{prettifyIdentifier(row.jobId)}</td>
@@ -2959,7 +2945,13 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
                                             {formatLilyMoneyCents(row.amountCents)}
                                         </td>
                                         <td style={{ padding: "10px 12px", borderBottom: `1px solid ${theme.border}` }}>
-                                            <Badge theme={theme} tone={row.current ? "positive" : "muted"} label={row.current ? "Current" : "History"} />
+                                            {"historyGroups" in row ?
+                                                <Badge
+                                                    theme={theme}
+                                                    tone={row.currentGroups === 0 ? "muted" : row.historyGroups === 0 ? "positive" : "accent"}
+                                                    label={row.currentGroups === 0 ? "History" : row.historyGroups === 0 ? "Current" : "Mixed"}
+                                                />
+                                            :   <Badge theme={theme} tone={row.current ? "positive" : "muted"} label={row.current ? "Current" : "History"} />}
                                         </td>
                                     </tr>
                                 )
@@ -2969,7 +2961,7 @@ function JobsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; s
                 </div>
             }
 
-            {filteredActivity.length > PAGE_SIZE ?
+            {activityRows.length > PAGE_SIZE ?
                 <Pagination theme={theme} page={safePage} pageCount={pageCount} onPage={setPageIndex} />
             :   null}
         </div>
@@ -3060,7 +3052,7 @@ function GraphsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis;
                 title="Balance History"
                 subtitle={
                     props.selectedIdentityId === "all" ?
-                        "Exact server totals from full balance checkpoints"
+                        "Last observed server total at each full checkpoint; changes between checkpoints are unknown"
                     :   `${balanceTimeline.cleanOfflineSpans.toLocaleString()} clean offline span${balanceTimeline.cleanOfflineSpans === 1 ? "" : "s"} shown flat; interrupted sessions break the line`
                 }
                 segments={balanceTimeline.segments}
@@ -4365,12 +4357,13 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                     </div>
                 </div>
 
-                <button type="button" class="lilymoney-mc-button" onClick={props.onRescan} style={buttonStyle(theme)}>
-                    Rescan
+                <button type="button" class="lilymoney-mc-button" onClick={props.onRescan} disabled={props.scanning} style={buttonStyle(theme)}>
+                    {props.scanning ? "Scanning…" : "Rescan"}
                 </button>
             </header>
 
             <div
+                class="lilymoney-player-toolbar"
                 style={{
                     display: "flex",
                     alignItems: "center",
@@ -4463,11 +4456,17 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                     :   null}
                 </div>
 
-                <div style={{ ...smallMutedStyle(theme), textAlign: "right" }}>
-                    {props.progress} • World <code>{props.result.worldId ?? "unknown"}</code>
+                <div class="lilymoney-scan-status" style={{ ...smallMutedStyle(theme), textAlign: "right" }} role="status" aria-live="polite">
+                    {props.progress}{props.scanning || props.scanError ? " · Showing last completed scan" : ""} • World <code>{props.result.worldId ?? "unknown"}</code>
                 </div>
             </div>
 
+            {props.scanError ?
+                <details class="lilymoney-scan-error" style={{ ...panelStyle(theme), color: theme.danger, padding: "8px 16px" }}>
+                    <summary>Rescan failed — previous results retained. Click to see details.</summary>
+                    <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "130px", overflow: "auto" }}>{props.scanError}</pre>
+                </details>
+            :   null}
             <div style={{ display: "flex", flex: "1 1 auto", minHeight: 0 }}>
                 <nav
                     class="lilymoney-nav"

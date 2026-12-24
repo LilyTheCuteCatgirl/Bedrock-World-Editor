@@ -12,6 +12,9 @@ type UnknownRecord = LilyMoneyDynamicPropertyNamespace;
 
 import { decodeLilyMoneyRecords, type LilyMoneyRecord, type LilyMoneyRecordDecodeResult } from "./LilyMoneyRecords";
 
+/**
+ *
+ */
 export interface LilyMoneyPropertySummary {
     key: string;
     category: string;
@@ -411,7 +414,11 @@ export async function detectLilyMoneyData(tab: TabManagerTab): Promise<boolean> 
     return tab.cachedDBKeys.StructureTemplate.some((key: Buffer): boolean => key.toString().startsWith(LILYMONEY_STRUCTURE_PREFIX));
 }
 
-export async function scanLilyMoneyData(tab: TabManagerTab, onProgress?: (message: string) => void): Promise<LilyMoneyDiscoveryResult> {
+export async function scanLilyMoneyData(
+    tab: TabManagerTab,
+    onProgress?: (message: string) => void,
+    refreshKeys: boolean = false
+): Promise<LilyMoneyDiscoveryResult> {
     if (tab.type !== "world" && tab.type !== "leveldb") {
         throw new TypeError("LilyMoney only supports world and LevelDB tabs.");
     }
@@ -428,11 +435,18 @@ export async function scanLilyMoneyData(tab: TabManagerTab, onProgress?: (messag
         throw new Error("LevelDB is not open.");
     }
 
-    onProgress?.("Reading LevelDB keys...");
+    onProgress?.(refreshKeys ? "Refreshing LevelDB keys..." : "Reading LevelDB keys...");
 
+    // Wait for the initial key scan (or any existing refresh) before starting
+    // another. Manual rescans must discover new/deleted shards and actors.
     await tab.awaitCachedDBKeys;
+    if (refreshKeys && (await tab.refreshCachedDBKeys()) !== true) {
+        throw new Error("Could not refresh the LevelDB keys. The previous scan has not been replaced.");
+    }
 
-    if (!tab.cachedDBKeys) {
+    // Keep a reference to this completed key snapshot for the entire scan.
+    const cachedKeys = tab.cachedDBKeys;
+    if (!cachedKeys) {
         throw new Error("Bedrock World Editor did not provide cached LevelDB keys.");
     }
 
@@ -505,7 +519,7 @@ export async function scanLilyMoneyData(tab: TabManagerTab, onProgress?: (messag
     // Sealed structures
     // ---------------------------------------------------------------------
 
-    const structureKeys: Buffer[] = tab.cachedDBKeys.StructureTemplate.filter((key: Buffer): boolean => {
+    const structureKeys: Buffer[] = cachedKeys.StructureTemplate.filter((key: Buffer): boolean => {
         return key.toString().startsWith(LILYMONEY_STRUCTURE_PREFIX);
     });
 
@@ -565,7 +579,7 @@ export async function scanLilyMoneyData(tab: TabManagerTab, onProgress?: (messag
     // Active / stale ActorPrefix storage entities
     // ---------------------------------------------------------------------
 
-    const actorKeys: Buffer[] = tab.cachedDBKeys.ActorPrefix;
+    const actorKeys: Buffer[] = cachedKeys.ActorPrefix;
     const activeStorages: LilyMoneyStorageSummary[] = [];
 
     const storageIdentifierBytes: Buffer = Buffer.from(LILYMONEY_STORAGE_IDENTIFIER, "utf8");

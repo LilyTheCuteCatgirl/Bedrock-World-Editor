@@ -20,16 +20,29 @@ const LilyMoney = {
         const [progress, setProgress] = useState<string>("Waiting to scan...");
         const [fatalError, setFatalError] = useState<string | null>(null);
         const [scanNumber, setScanNumber] = useState<number>(0);
+        const [scanning, setScanning] = useState<boolean>(true);
+
+        const requestRescan = (): void => {
+            if (scanning) return;
+            setScanning(true);
+            setFatalError(null);
+            setScanNumber((current: number): number => current + 1);
+        };
 
         useEffect((): (() => void) => {
             let cancelled: boolean = false;
 
+            setScanning(true);
             setFatalError(null);
             setProgress("Starting LilyMoney scan...");
 
-            scanLilyMoneyData(props.tab, (message: string): void => {
-                if (!cancelled) setProgress(message);
-            }).then(
+            scanLilyMoneyData(
+                props.tab,
+                (message: string): void => {
+                    if (!cancelled) setProgress(message);
+                },
+                scanNumber > 0
+            ).then(
                 (scanResult: LilyMoneyDiscoveryResult): void => {
                     if (cancelled) return;
 
@@ -46,7 +59,9 @@ const LilyMoney = {
 
                     console.error("[integration::LilyMoney] Data scan failed:", error);
                 }
-            );
+            ).finally((): void => {
+                if (!cancelled) setScanning(false);
+            });
 
             return (): void => {
                 cancelled = true;
@@ -71,7 +86,7 @@ const LilyMoney = {
                     <h3>Database scan failed</h3>
                     <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{fatalError}</pre>
 
-                    <button type="button" class="genericRoundButton" onClick={(): void => void setScanNumber((current: number): number => current + 1)}>
+                    <button type="button" class="genericRoundButton" disabled={scanning} onClick={requestRescan}>
                         Try Again
                     </button>
                 </div>
@@ -102,8 +117,10 @@ const LilyMoney = {
             <LilyMoneyWorkspace
                 result={result}
                 progress={progress}
+                scanning={scanning}
+                scanError={fatalError}
                 onBack={(): void => void props.closeIntegrationMenu()}
-                onRescan={(): void => void setScanNumber((current: number): number => current + 1)}
+                onRescan={requestRescan}
             />
         );
     },
