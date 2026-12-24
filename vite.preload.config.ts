@@ -1,5 +1,5 @@
 import path from "node:path";
-import { type ConfigEnv, defineConfig } from "vite";
+import { type ConfigEnv, defineConfig, type Plugin } from "vite";
 import commonjsExternals from "vite-plugin-commonjs-externals";
 
 const externals: (string | RegExp)[] = [/^node:.+$/, "@electron/remote", "path", "@8crafter/leveldb-zlib"];
@@ -27,19 +27,22 @@ export default defineConfig((env: ConfigEnv) => ({
                 path.resolve(__dirname, "build/node-leveldb.node"), // native binary
             ],
         },
+        target: "es2022",
     },
     esbuild: {
         minifyIdentifiers: false,
         minifySyntax: false,
         minifyWhitespace: false,
         treeShaking: false,
+        target: "es2022",
     },
     optimizeDeps: {
         esbuildOptions: {
             plugins: [
                 {
+                    // This fixes pasting in Monaco Editor when in development mode.
                     name: "override-monaco-clipboard",
-                    setup(build) {
+                    setup(build): void {
                         build.onResolve({ filter: /^\.\/contrib\/clipboard\/browser\/clipboard\.js$/ }, (args) => {
                             return {
                                 path: path.resolve(__dirname, "module_file_overrides/monaco-editor.clipboard.override.js"),
@@ -54,6 +57,17 @@ export default defineConfig((env: ConfigEnv) => ({
         commonjsExternals({
             externals,
         }),
+        ((): Plugin => ({
+            // This fixes pasting in Monaco Editor when in production mode.
+            name: "override-monaco-clipboard",
+            enforce: "pre",
+            resolveId(source: string, _importer: string | undefined): string | null {
+                if (/^\.\/contrib\/clipboard\/browser\/clipboard\.js$/.test(source)) {
+                    return path.resolve(__dirname, "module_file_overrides/monaco-editor.clipboard.override.js");
+                }
+                return null;
+            },
+        }))(),
     ],
     resolve: {
         alias: {

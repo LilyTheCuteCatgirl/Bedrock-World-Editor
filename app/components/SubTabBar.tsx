@@ -1,14 +1,27 @@
-import { type JSX, type RefObject, type TargetedMouseEvent } from "preact";
-import _React, { render, useEffect, useRef, useState } from "preact/compat";
+import type { JSX, RefObject, TargetedMouseEvent } from "preact";
+import _React, { render, useEffect, useLayoutEffect, useRef, useState } from "preact/compat";
 import { checkIsURIOrPath } from "../../src/utils/pathUtils";
 const mime = require("mime-types") as typeof import("mime-types");
 import { readFileSync, writeFileSync } from "node:fs";
-import { entryContentTypeToFormatMap, prettyPrintSNBT, prismarineToSNBT, type EntryContentTypeFormatData, type Vector2 } from "mcbe-leveldb";
-import { ControlledMenu, MenuDivider, MenuItem, SubMenu, type SubMenuProps } from "@szhsin/react-menu";
+import {
+    entryContentTypeToFormatMap,
+    prettyPrintSNBT,
+    prismarineToSNBT,
+    toJSONSafePrismarineNBT,
+    type EntryContentTypeFormatData,
+    type Vector2,
+} from "mcbe-leveldb";
+import { ControlledMenu, MenuDivider, MenuItem, SubMenu } from "@szhsin/react-menu";
 import { app, dialog } from "@electron/remote";
 import type { MessageBoxReturnValue, SaveDialogReturnValue } from "electron";
 import path from "node:path";
+import commentJSON from "comment-json";
+import { nbtFormatLabels } from "../../src/utils/miscUtils";
+import NBT, { type NBTFormat } from "prismarine-nbt";
 
+/**
+ * Props for the {@link SubTabBar} component.
+ */
 export interface SubTabBarProps {
     tab: TabManagerTab;
 }
@@ -18,14 +31,13 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
     const tabContainerRef: RefObject<HTMLUListElement> = useRef(null);
     const popupRef: RefObject<HTMLDivElement> = useRef(null);
     let triggerUpdate: (() => void) | null = null;
-    useEffect((): (() => void) => {
+    // This uses useLayoutEffect instead of useEffect so that it can add the listeners before certain events are triggered during the initialization of the tab.
+    useLayoutEffect((): (() => void) => {
         function update(): void {
             if (!tab.isValid) return;
             if (tabContainerRef.current === null) return;
-            const element: HTMLUListElement = document.createElement("ul");
-            render(<RenderTabs />, element);
             render(null, tabContainerRef.current);
-            tabContainerRef.current.replaceChildren(...element.children);
+            render(<RenderTabs />, tabContainerRef.current);
         }
         triggerUpdate = update;
         function hideAddTabPopup(event: MouseEvent): void {
@@ -38,6 +50,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
         tab.on("reorderTabs", update);
         window.addEventListener("mousedown", hideAddTabPopup);
         return (): void => {
+            if (tabContainerRef.current) render(null, tabContainerRef.current);
             tab.off("openTab", update);
             tab.off("closeTab", update);
             tab.off("switchTab", update);
@@ -45,27 +58,30 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
             window.removeEventListener("mousedown", hideAddTabPopup);
         };
     }, []);
-    interface PopupTab {
-        icon: string;
-        name: string;
-        resolution: number;
-        onClick?(event: JSX.TargetedMouseEvent<HTMLDivElement>): void;
-    }
-    const popupTabs: PopupTab[] = (
-        [
-            {
-                icon: "resource://images/ui/glyphs/world_glyph_color.png",
-                name: "World",
-                resolution: 17,
-                onClick(event) {
-                    tab.switchTab(null);
-                },
-            },
-            { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "NBT File", resolution: 12 },
-            { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "JSON File", resolution: 12 },
-            { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "Raw File", resolution: 12 },
-        ] as const satisfies (PopupTab | false | undefined)[]
-    ).filter((tab: PopupTab | false | undefined): tab is PopupTab => !!tab) as PopupTab[];
+    // interface PopupTab {
+    //     icon: string;
+    //     name: string;
+    //     resolution: number;
+    //     onClick?(event: TargetedMouseEvent<HTMLDivElement>): void;
+    // }
+    // const popupTabs: PopupTab[] = (
+    //     [
+    //         {
+    //             icon: "resource://images/ui/glyphs/world_glyph_color.png",
+    //             name: "World",
+    //             resolution: 17,
+    //             onClick(_event: TargetedMouseEvent<HTMLDivElement>): void {
+    //                 tab.switchTab(null);
+    //             },
+    //         },
+    //         { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "NBT File", resolution: 12 },
+    //         { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "JSON File", resolution: 12 },
+    //         { icon: "resource://images/ui/glyphs/Data-Empty.png", name: "Raw File", resolution: 12 },
+    //     ] as const satisfies (PopupTab | false | undefined)[]
+    // ).filter((tab: PopupTab | false | undefined): tab is PopupTab => !!tab);
+    /**
+     * Props for the {@link Tab} component.
+     */
     interface TabProps {
         tab: TabManagerSubTab;
     }
@@ -82,10 +98,10 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
             let index: number = 0;
             const elementRect: DOMRect = clonedElement?.getBoundingClientRect();
             const lastTabY: number =
-                Array.from(containerRef.current!.parentElement!.children)
+                Array.from(containerRef.current.parentElement!.children)
                     .findLast((tab: Element): boolean => !tab.hasAttribute("data-immovable"))
                     ?.getBoundingClientRect().top ?? 0;
-            for (const tab of containerRef.current!.parentElement!.children) {
+            for (const tab of containerRef.current.parentElement!.children) {
                 if (tab.hasAttribute("data-immovable")) continue;
                 const rect: DOMRect = tab.getBoundingClientRect();
                 if (rect.left + rect.width / 2 < elementRect.left) index++;
@@ -127,10 +143,13 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                 //     // containerRef.current.style.opacity = "";
                 // }, 200);
             }
-            $(containerRef.current.parentElement!)
-                .find<HTMLLIElement>(".left-highlight, .right-highlight")
-                .removeClass("left-highlight")
-                .removeClass("right-highlight");
+            // The tab.moveTab(...) call can cause containerRef.current to become null, so we need to check for it.
+            if (containerRef.current?.parentElement) {
+                $(containerRef.current.parentElement)
+                    .find<HTMLLIElement>(".left-highlight, .right-highlight")
+                    .removeClass("left-highlight")
+                    .removeClass("right-highlight");
+            }
             return;
         }
         function onMouseMove(event: MouseEvent): void {
@@ -201,13 +220,13 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
         });
         const [tabContextMenu_isOpen, tabContextMenu_setOpen] = useState(false);
         const [tabContextMenu_anchorPoint, tabContextMenu_setAnchorPoint] = useState({ x: 0, y: 0 });
-        function onTabRightClick(event: JSX.TargetedMouseEvent<HTMLLIElement>): void {
+        function onTabRightClick(event: TargetedMouseEvent<HTMLLIElement>): void {
             event.preventDefault();
             event.stopPropagation();
-            const clickPosition: { x: number; y: number } = {
-                x: event.clientX,
-                y: event.clientY,
-            };
+            // const clickPosition: { x: number; y: number } = {
+            //     x: event.clientX,
+            //     y: event.clientY,
+            // };
             // console.log(clickPosition);
 
             tabContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
@@ -217,7 +236,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
             if (props.tab.isModified()) {
                 if (event.shiftKey) {
                     if (event.ctrlKey) await props.tab.save();
-                    await props.tab.close();
+                    props.tab.close();
                     return;
                 }
                 const result: MessageBoxReturnValue = await dialog.showMessageBox(getCurrentWindow(), {
@@ -236,11 +255,12 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                         break;
                     case 2:
                         return;
+                    // no default
                 }
             }
             props.tab.close();
         }
-        const tabContentsFormat: EntryContentTypeFormatData = entryContentTypeToFormatMap[props.tab.contentType] as EntryContentTypeFormatData;
+        // const tabContentsFormat: EntryContentTypeFormatData = entryContentTypeToFormatMap[props.tab.contentType] as EntryContentTypeFormatData;
         let tabDataStorageObject: DataStorageObject | undefined = props.tab.currentState.options.dataStorageObject;
         return (
             <>
@@ -249,11 +269,11 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                     onClick={(event: TargetedMouseEvent<HTMLLIElement>): void => {
                         // Treat Alt+Click as a middle click.
                         if (!event.altKey) return;
-                        onTabMiddleClick(event);
+                        void onTabMiddleClick(event);
                     }}
                     onAuxClick={(event: TargetedMouseEvent<HTMLLIElement>): void => {
                         if (event.button !== 1) return;
-                        onTabMiddleClick(event);
+                        void onTabMiddleClick(event);
                     }}
                     onContextMenu={(event: TargetedMouseEvent<HTMLLIElement>): void => void onTabRightClick(event)}
                     ref={containerRef}
@@ -265,9 +285,10 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                         onClose={(): void => void tabContextMenu_setOpen(false)}
                     >
                         {/* IDEA: Add a Delete Tab/File option. */}
-                        {/* IEDA: Add a Copy File Path option to file entries. Maybe with an additional submenu to change the format of the copied path, like whether it is quoted and what type of quotes. */}
-                        {/* IEDA: Add a Reveal in File Exporer/Finder/File Manager option to file entries. */}
+                        {/* IDEA: Add a Copy File Path option to file entries. Maybe with an additional submenu to change the format of the copied path, like whether it is quoted and what type of quotes. */}
+                        {/* IDEA: Add a Reveal in File Exporer/Finder/File Manager option to file entries. */}
                         {/* IDEA: Add a Copy LevelDB Key As... option. The submenu options should have different formats to copy it as, such as: human readable, hex, base64, binary, etc. */}
+                        {/* IDEA: Add an options to save the file directly to the source (if this sub-tab targets a file), instead of waiting until the whole tab is saved. */}
                         {props.tab.isModified() ?
                             <>
                                 <MenuItem
@@ -330,20 +351,41 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                             </>
                         }
                         <MenuDivider />
+                        {/* IDEA: Add a "Convert To..." or "Reopen as..."" submenu. */}
                         <SubMenu label="Export As...">
+                            {/* TODO: Move this to a separate function that TabBar can also access in order to display export options for file tabs. */}
+                            {/* OPTIMIZE: Replace the writeFileSync calls with await writeFile calls. (make sure to add a thing to make the window wait to close until it is complete if the user tries to close the window) */}
+                            {/* IDEA: Add a separate NBT binary export option for when it isn't actually stored as NBT when converted to binary, but the parsed data is of type NBT or NBTCompound. */}
                             <MenuItem
                                 onClick={async (): Promise<void> => {
                                     tabDataStorageObject = props.tab.currentState.options.dataStorageObject;
-                                    const supportsNBTBinary: boolean =
-                                        !!tabDataStorageObject && (tabDataStorageObject.dataType === "NBT" || tabDataStorageObject.dataType === "NBTCompound");
+                                    const isNBTBinary: boolean = tabDataStorageObject?.sourceType?.type === "NBT";
+                                    const rawFileExtension: string | undefined = (
+                                        tabDataStorageObject?.sourceType ??
+                                        props.tab.formatData ??
+                                        (entryContentTypeToFormatMap[props.tab.currentState.options.type] as EntryContentTypeFormatData)
+                                    ).rawFileExtension;
+                                    // TODO (Important): Make this put the content type in the file name (if applicable).
                                     const saveResult: SaveDialogReturnValue = await dialog.showSaveDialog({
                                         buttonLabel: "Export",
-                                        defaultPath: path.join(app.getPath("downloads"), `${props.tab.name}.${supportsNBTBinary ? "dat" : "bin"}`),
+                                        defaultPath: path.join(
+                                            app.getPath("downloads"),
+                                            // FIXME (Important): The tab name (props.tab.name) needs to be sanitized to be a valid file name.
+                                            `${props.tab.name}.${rawFileExtension ?? (isNBTBinary ? "nbt" : "bin")}`
+                                        ),
                                         properties: ["showHiddenFiles", "showOverwriteConfirmation", "treatPackageAsDirectory"],
                                         title: "Export Binary",
                                         message: "Select a location to export the data to.",
                                         filters: [
-                                            ...(supportsNBTBinary ? [{ name: "NBT Binary", extensions: ["dat"] }] : []),
+                                            ...(rawFileExtension !== undefined ?
+                                                [
+                                                    {
+                                                        name: `${rawFileExtension.toUpperCase()} File${props.tab.contentType !== "Unknown" ? ` (${props.tab.contentType})` : ""}`,
+                                                        extensions: [rawFileExtension],
+                                                    },
+                                                ]
+                                            :   []),
+                                            ...(isNBTBinary ? [{ name: "NBT Binary", extensions: ["nbt"] }] : []),
                                             { name: "Binary", extensions: ["bin"] },
                                         ],
                                     });
@@ -351,8 +393,88 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                     writeFileSync(saveResult.filePath, await props.tab.exportRawData(true));
                                 }}
                             >
-                                Binary
+                                {(): string | JSX.Element => {
+                                    const format: EntryContentTypeFormatData | undefined =
+                                        tabDataStorageObject?.sourceType ??
+                                        props.tab.formatData ??
+                                        (entryContentTypeToFormatMap[props.tab.currentState.options.type] as EntryContentTypeFormatData);
+                                    if (!format) {
+                                        return (
+                                            <span style={{ color: "red" }}>
+                                                Binary (MISSING FORMAT DATA FOR CURRENT TYPE: {String(props.tab.currentState.options.type)})
+                                            </span>
+                                        );
+                                    }
+                                    const rawFileExtension: string | undefined = format.rawFileExtension;
+                                    if (!rawFileExtension) return "Binary";
+                                    return `${rawFileExtension.toUpperCase()} File / Binary`;
+                                }}
                             </MenuItem>
+                            {tabDataStorageObject && (tabDataStorageObject.dataType === "NBT" || tabDataStorageObject.dataType === "NBTCompound") && (
+                                <SubMenu label="NBT...">
+                                    {(["big", "little", "littleVarint"] as const satisfies NBTFormat[]).map((nbtFormat): JSX.Element => {
+                                        undefined as unknown as NBTFormat satisfies typeof nbtFormat; // Ensures no formats are missing.
+                                        return (
+                                            <MenuItem
+                                                onClick={async (): Promise<void> => {
+                                                    tabDataStorageObject = props.tab.currentState.options.dataStorageObject;
+                                                    if (!tabDataStorageObject) {
+                                                        dialog.showMessageBoxSync({
+                                                            type: "error",
+                                                            title: "No Data",
+                                                            message: `Unable to export the data of the sub-tab "${props.tab.name}" as ${nbtFormatLabels.long[nbtFormat]} NBT.`,
+                                                            detail: "There is no loaded data to export.",
+                                                            buttons: ["OK"],
+                                                            noLink: true,
+                                                        });
+                                                        return;
+                                                    }
+                                                    if (tabDataStorageObject.dataType !== "NBT" && tabDataStorageObject.dataType !== "NBTCompound") {
+                                                        dialog.showMessageBoxSync({
+                                                            type: "error",
+                                                            title: "Invalid Data Type",
+                                                            message: `Unable to export the data of the sub-tab "${props.tab.name}" as ${nbtFormatLabels.long[nbtFormat]} NBT.`,
+                                                            detail: `The data type of the loaded data is not supported for this export type: "${tabDataStorageObject.dataType}".`,
+                                                            buttons: ["OK"],
+                                                            noLink: true,
+                                                        });
+                                                        return;
+                                                    }
+                                                    // TODO (Important): Make this put the content type in the file name (if applicable), make sure it won't try to parse it as the proper format though, maybe have it has `**.<contentType>_nbt.*` to specify that it should just use the schema of it.
+                                                    const saveResult: SaveDialogReturnValue = await dialog.showSaveDialog({
+                                                        buttonLabel: "Export",
+                                                        defaultPath: path.join(
+                                                            app.getPath("downloads"),
+                                                            // FIXME (Important): The tab name (props.tab.name) needs to be sanitized to be a valid file name.
+                                                            `${props.tab.name}.nbt`
+                                                        ),
+                                                        properties: ["showHiddenFiles", "showOverwriteConfirmation", "treatPackageAsDirectory"],
+                                                        title: `Export ${nbtFormatLabels.long[nbtFormat]} NBT Binary`,
+                                                        message: "Select a location to export the data to.",
+                                                        filters: [
+                                                            { name: "NBT Binary", extensions: ["nbt"] },
+                                                            { name: "Binary", extensions: ["bin"] },
+                                                        ],
+                                                    });
+                                                    if (saveResult.canceled) return;
+                                                    writeFileSync(
+                                                        saveResult.filePath,
+                                                        NBT.writeUncompressed(
+                                                            tabDataStorageObject.dataType === "NBT" ?
+                                                                tabDataStorageObject.data.parsed
+                                                            :   { name: "", ...tabDataStorageObject.data },
+                                                            nbtFormat
+                                                        )
+                                                    );
+                                                }}
+                                            >
+                                                {nbtFormatLabels.long[nbtFormat]}
+                                                {tabDataStorageObject?.dataType === "NBT" && tabDataStorageObject.data.type === nbtFormat ? " (Current)" : ""}
+                                            </MenuItem>
+                                        );
+                                    })}
+                                </SubMenu>
+                            )}
                             {tabDataStorageObject && (tabDataStorageObject.dataType === "NBT" || tabDataStorageObject.dataType === "NBTCompound") && (
                                 <MenuItem
                                     onClick={async (): Promise<void> => {
@@ -386,22 +508,51 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                             title: "Export Prismarine-NBT JSON",
                                             message: "Select a location to export the data to.",
                                             filters: [{ name: "JSON", extensions: ["json", "jsonc"] }],
+                                            // IDEA: Add a json5 option that will use JSONB.stringify with NaN/Infinity/-Infinity stringifications on (instead of json5.stringify because JSONB.stringify supports -0 whwhile json5.stringify doesn't).
                                         });
                                         if (saveResult.canceled) return;
                                         switch (tabDataStorageObject.dataType) {
                                             case "NBT":
-                                                writeFileSync(saveResult.filePath, JSON.stringify(tabDataStorageObject.data.parsed, null, 0));
+                                                writeFileSync(
+                                                    saveResult.filePath,
+                                                    JSONB.stringify(toJSONSafePrismarineNBT(tabDataStorageObject.data.parsed), null, 0, {
+                                                        bigint: false,
+                                                        undefined: false,
+                                                        Infinity: false,
+                                                        NegativeInfinity: false,
+                                                        NaN: false,
+                                                        get: false,
+                                                        set: false,
+                                                        function: false,
+                                                        class: false,
+                                                    })
+                                                );
                                                 break;
                                             case "NBTCompound":
-                                                writeFileSync(saveResult.filePath, JSON.stringify(tabDataStorageObject.data, null, 0));
+                                                writeFileSync(
+                                                    saveResult.filePath,
+                                                    JSONB.stringify(toJSONSafePrismarineNBT(tabDataStorageObject.data), null, 0, {
+                                                        bigint: false,
+                                                        undefined: false,
+                                                        Infinity: false,
+                                                        NegativeInfinity: false,
+                                                        NaN: false,
+                                                        get: false,
+                                                        set: false,
+                                                        function: false,
+                                                        class: false,
+                                                    })
+                                                );
                                                 break;
+                                            default:
+                                                throw new Error(`Unsupported data type: ${(tabDataStorageObject as GenericDataStorageObject).dataType}`);
                                         }
                                     }}
                                 >
                                     Prismarine-NBT JSON
                                 </MenuItem>
                             )}
-                            {tabDataStorageObject && tabDataStorageObject.dataType === "NBT" && (
+                            {tabDataStorageObject?.dataType === "NBT" && (
                                 <MenuItem
                                     onClick={async (): Promise<void> => {
                                         tabDataStorageObject = props.tab.currentState.options.dataStorageObject;
@@ -438,8 +589,34 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                         if (saveResult.canceled) return;
                                         switch (tabDataStorageObject.dataType) {
                                             case "NBT":
-                                                writeFileSync(saveResult.filePath, JSON.stringify(tabDataStorageObject.data, null, 0));
+                                                writeFileSync(
+                                                    saveResult.filePath,
+                                                    JSONB.stringify(
+                                                        {
+                                                            ...tabDataStorageObject.data,
+                                                            parsed:
+                                                                typeof tabDataStorageObject.data.parsed === "object" &&
+                                                                tabDataStorageObject.data.parsed &&
+                                                                toJSONSafePrismarineNBT(tabDataStorageObject.data.parsed),
+                                                        },
+                                                        null,
+                                                        0,
+                                                        {
+                                                            bigint: false,
+                                                            undefined: false,
+                                                            Infinity: false,
+                                                            NegativeInfinity: false,
+                                                            NaN: false,
+                                                            get: false,
+                                                            set: false,
+                                                            function: false,
+                                                            class: false,
+                                                        }
+                                                    )
+                                                );
                                                 break;
+                                            default:
+                                                throw new Error(`Unsupported data type: ${(tabDataStorageObject as GenericDataStorageObject).dataType}`);
                                         }
                                     }}
                                 >
@@ -491,13 +668,15 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                             case "NBTCompound":
                                                 writeFileSync(saveResult.filePath, prettyPrintSNBT(prismarineToSNBT(tabDataStorageObject.data), { indent: 4 }));
                                                 break;
+                                            default:
+                                                throw new Error(`Unsupported data type: ${(tabDataStorageObject as GenericDataStorageObject).dataType}`);
                                         }
                                     }}
                                 >
                                     SNBT
                                 </MenuItem>
                             )}
-                            {tabDataStorageObject && tabDataStorageObject.dataType === "JSON" && (
+                            {tabDataStorageObject && (tabDataStorageObject.dataType === "JSON" || tabDataStorageObject.dataType === "JSONC") && (
                                 <MenuItem
                                     onClick={async (): Promise<void> => {
                                         tabDataStorageObject = props.tab.currentState.options.dataStorageObject;
@@ -512,7 +691,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                             });
                                             return;
                                         }
-                                        if (tabDataStorageObject.dataType !== "JSON") {
+                                        if (tabDataStorageObject.dataType !== "JSON" && tabDataStorageObject.dataType !== "JSONC") {
                                             dialog.showMessageBoxSync({
                                                 type: "error",
                                                 title: "Invalid Data Type",
@@ -534,8 +713,27 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                         if (saveResult.canceled) return;
                                         switch (tabDataStorageObject.dataType) {
                                             case "JSON":
-                                                writeFileSync(saveResult.filePath, JSON.stringify(tabDataStorageObject.data.parsed, null, 0));
+                                                writeFileSync(
+                                                    saveResult.filePath,
+                                                    JSONB.stringify(tabDataStorageObject.data, null, 0, {
+                                                        bigint: false,
+                                                        undefined: false,
+                                                        Infinity: false,
+                                                        NegativeInfinity: false,
+                                                        NaN: false,
+                                                        get: false,
+                                                        set: false,
+                                                        function: false,
+                                                        class: false,
+                                                    })
+                                                );
                                                 break;
+                                            case "JSONC":
+                                                // BUG: This does not support writing -0.
+                                                writeFileSync(saveResult.filePath, commentJSON.stringify(tabDataStorageObject.data, null, 0));
+                                                break;
+                                            default:
+                                                throw new Error(`Unsupported data type: ${(tabDataStorageObject as GenericDataStorageObject).dataType}`);
                                         }
                                     }}
                                 >
@@ -591,8 +789,16 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                                 case "UTF-8":
                                                 case "binaryPlainText":
                                                 case "hex":
-                                                    writeFileSync(saveResult.filePath, tabDataStorageObject.data);
+                                                    writeFileSync(
+                                                        saveResult.filePath,
+                                                        tabDataStorageObject.data,
+                                                        tabDataStorageObject.dataType === "UTF-8" ? "utf-8"
+                                                        : tabDataStorageObject.dataType === "ASCII" ? "ascii"
+                                                        : "binary"
+                                                    );
                                                     break;
+                                                default:
+                                                    throw new Error(`Unsupported data type: ${(tabDataStorageObject as GenericDataStorageObject).dataType}`);
                                             }
                                         }}
                                     >
@@ -622,13 +828,14 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                     </ControlledMenu>
                     <a
                         title={props.tab.name}
-                        onMouseDown={(event: JSX.TargetedMouseEvent<HTMLAnchorElement>): void => {
+                        onMouseDown={(event: TargetedMouseEvent<HTMLAnchorElement>): void => {
                             if (
                                 !containerRef.current ||
                                 event.currentTarget.querySelector(".closebtn")?.contains(event.target as Node) ||
                                 event.currentTarget.querySelector(".unpinbtn")?.contains(event.target as Node)
-                            )
+                            ) {
                                 return;
+                            }
                             dragging = true;
                             cursorOffset = { x: event.offsetX, y: event.offsetY };
                             absoluteCursorOffset = { x: event.clientX, y: event.clientY };
@@ -653,15 +860,15 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                             </div>
                         )}
                         {props.tab.name.length > 40 ?
-                            props.tab.name.slice(0, 30 - Math.min(10, Math.max(0, props.tab.name.length - 45))) +
-                            "..." +
-                            props.tab.name.slice(30 + Math.max(0, props.tab.name.length - 40))
+                            `${props.tab.name.slice(0, 30 - Math.min(10, Math.max(0, props.tab.name.length - 45)))}...${props.tab.name.slice(
+                                30 + Math.max(0, props.tab.name.length - 40)
+                            )}`
                         :   props.tab.name}
                         {props.tab.readonly && (
                             <img
                                 title="Read-only"
                                 src="resource://images/ui/glyphs/Lock-Locked.png"
-                                style="margin-left: 0.5em; width: 18px; height: 18px; vertical-align: middle;"
+                                style="margin-left: 0.5em; margin-top -1px; margin-bottom: -1px; width: 18px; height: 18px; vertical-align: middle;"
                             />
                         )}
                         <div
@@ -683,7 +890,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                 src="resource://images/ui/glyphs/Pin.png"
                                 style="margin-left: 0.5em; width: 18px; height: 18px; vertical-align: middle;"
                                 class="unpinbtn"
-                                onClick={async (event: JSX.TargetedMouseEvent<HTMLImageElement>): Promise<void> => {
+                                onClick={(event: TargetedMouseEvent<HTMLImageElement>): void => {
                                     event.stopPropagation();
                                     props.tab.isPinned = false;
                                     triggerUpdate?.();
@@ -694,7 +901,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
                                 src="resource://images/ui/glyphs/Close.png"
                                 style="margin-left: 0.5em; width: 10px; height: 10px; vertical-align: middle;"
                                 class="closebtn piximg"
-                                onClick={async (event: JSX.TargetedMouseEvent<HTMLImageElement>): Promise<void> => {
+                                onClick={async (event: TargetedMouseEvent<HTMLImageElement>): Promise<void> => {
                                     event.stopPropagation();
                                     if (!event.shiftKey && props.tab.isModified()) await props.tab.save();
                                     props.tab.close();
@@ -707,6 +914,7 @@ export default function SubTabBar(props: SubTabBarProps): JSX.Element {
         );
     }
     function RenderTabs(): JSX.Element {
+        // TODO: On smaller screen sizes there should instead be a "Show Sub-Tabs" button that will open a full screen list of tabs.
         return <>{...tab.openTabs.map((tab: TabManagerSubTab): JSX.SpecificElement<"li"> => <Tab tab={tab} />)}</>;
     }
     return (

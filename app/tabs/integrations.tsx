@@ -1,11 +1,23 @@
 import type { JSX, RefObject } from "preact";
-import _React, { render, useRef } from "preact/compat";
+import _React, { render, useEffect, useRef } from "preact/compat";
 import { integrations, type Integration } from "../integrations";
 
+/**
+ * Props for the {@link IntegrationsTab} component.
+ */
 export interface IntegrationsTabProps {
     tab: TabManagerTab;
 }
 
+/**
+ * The integrations tab.
+ *
+ * This tab is used for integerations with other tools, add-ons, etc.
+ *
+ * @param props The props for the component.
+ * @returns The JSX element.
+ */
+// IDEA: Add a menu that shows all integrations available for the current world's Minecraft version (if available), or make the undetected tab show "(Unavailable)" or "(Not Supported)" on integrations that the current world does not support.
 export default function IntegrationsTab(props: IntegrationsTabProps): JSX.Element {
     const mainIntegrationsScreenRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
     const currentIntegrationMenuRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
@@ -14,19 +26,26 @@ export default function IntegrationsTab(props: IntegrationsTabProps): JSX.Elemen
         viewOptionsContainer: useRef<HTMLDivElement>(null),
         viewOptionsTabbedSelector: useRef<HTMLDivElement>(null),
     };
-    type IntegrationsTabMode = "detected" | "undetected" | "loading";
+    type IntegrationsTabMode = "detected" | "undetected" | "loading"; // TODO: Add "errored" mode. #61
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
     let mode: IntegrationsTabMode = "detected" as IntegrationsTabMode; // TEMP: This `as` statement is just temporary to prevent the errors about no overlap.
     const detectedAndUndetectedIntegrations: Record<"detected" | "undetected" | "loading", Integration[]> = {
         detected: [],
         undetected: [],
         loading: [],
     };
+    useEffect((): (() => void) => {
+        return (): void => {
+            if (tablesContainerRef.current) render(null, tablesContainerRef.current);
+        };
+    });
     function updateTablesContents(): void {
         if (!tablesContainerRef.current) return;
         render(null, tablesContainerRef.current);
         render(<TablesContents />, tablesContainerRef.current);
     }
-    Object.values(integrations).forEach((integration: Integration): void => {
+    const integrationsList = Object.values(integrations);
+    integrationsList.forEach((integration: Integration): void => {
         try {
             const result: boolean | Promise<boolean> = integration.checkIfDetected(props.tab);
             if (typeof result === "boolean") return void detectedAndUndetectedIntegrations[result ? "detected" : "undetected"].push(integration);
@@ -43,8 +62,9 @@ export default function IntegrationsTab(props: IntegrationsTabProps): JSX.Elemen
                             detectedAndUndetectedIntegrations.loading.length === 0 &&
                             index !== -1 &&
                             detectedAndUndetectedIntegrations[mode].length === 0)
-                    )
+                    ) {
                         updateTablesContents();
+                    }
                 },
                 (e: unknown): void => {
                     console.error(e);
@@ -70,7 +90,9 @@ export default function IntegrationsTab(props: IntegrationsTabProps): JSX.Elemen
         }
     });
     function TablesContents(): JSX.SpecificElement<"div"> {
-        const displayIntegrations: Integration[] = detectedAndUndetectedIntegrations[mode];
+        const displayIntegrations: Integration[] = detectedAndUndetectedIntegrations[mode].toSorted(
+            (a: Integration, b: Integration): number => (integrationsList as Integration[]).indexOf(a) - (integrationsList as Integration[]).indexOf(b)
+        );
         return (
             <div style={{ display: "grid" }}>
                 {...displayIntegrations.map((integration: Integration): JSX.Element => {
@@ -103,6 +125,9 @@ export default function IntegrationsTab(props: IntegrationsTabProps): JSX.Elemen
                         : detectedAndUndetectedIntegrations.loading.length ?
                             <h2>Loading integrations...</h2>
                         :   <h2>No {mode === "detected" ? "detected" : "undetected"} integrations.</h2>}
+                        {!detectedAndUndetectedIntegrations.loading.length && mode === "detected" && (
+                            <p>Click "Undetected" at the top to see a list of supported integrations.</p>
+                        )}
                     </center>
                 )}
             </div>

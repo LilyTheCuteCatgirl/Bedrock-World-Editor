@@ -1,24 +1,20 @@
 import type { JSX, RefObject, TargetedEvent, TargetedMouseEvent } from "preact";
-import _React, { createElement, render, useEffect, useRef, useState } from "preact/compat";
-import TreeEditor from "../components/TreeEditor";
+import _React, { createElement, render, useEffect, useRef } from "preact/compat";
 import {
     dimensions,
+    dimensionsMCCE,
     entryContentTypeToFormatMap,
     gameModes,
     getKeyDisplayName,
-    getKeysOfType,
     getPlayerNameFromUUIDSync,
     prettyPrintSNBT,
     prismarineToSNBT,
     toLong,
     type NBTSchemas,
-    type Vector3,
 } from "mcbe-leveldb";
 import NBT from "prismarine-nbt";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { testForObjectExtension } from "../../src/utils/miscUtils";
-import { ControlledMenu, MenuItem } from "@szhsin/react-menu";
+import { stringifyError, testForObjectExtension, toFixed2 } from "../../src/utils/miscUtils";
+// import { ControlledMenu, MenuItem } from "@szhsin/react-menu";
 import { LoadingScreenContents } from "../app";
 import type { SearchSyntaxHelpInfo } from "../components/SearchSyntaxHelpMenu";
 import { viewFilesTabSearchSyntax } from "./viewFiles";
@@ -26,9 +22,16 @@ import SearchSyntaxHelpMenu from "../components/SearchSyntaxHelpMenu";
 import SearchString from "search-string";
 import { PageNavigation } from "../components/PageNavigation";
 import Notice from "../components/Notice";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
 
 // TODO: Implement Async Mode for this tab.
+// TODO (Important): Add the more informative loading screen that the Entities tab has.
 
+/**
+ * Props for the {@link PlayersTab} component.
+ */
 export interface PlayersTabProps {
     tab: TabManagerTab;
 }
@@ -321,36 +324,40 @@ const playersTabSearchSyntax: SearchSyntaxHelpInfo = {
     },
 };
 
+/**
+ * The players tab.
+ *
+ * This tab is used to manage players in the world.
+ *
+ * @param props The props for the component.
+ * @returns The JSX element.
+ */
 export default function PlayersTab(props: PlayersTabProps): JSX.SpecificElement<"div"> {
-    if (!props.tab.db) return <div>The players sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
+    // Worlds can use this tab without a LevelDB because pre-0.9.0 worlds did not have a LevelDB but still had player data.
+    if (!props.tab.db && props.tab.type !== "world") return <div>The players sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
     const containerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
     const abortController: AbortController = new AbortController();
     useEffect((): (() => void) => {
         return (): void => {
             abortController.abort(new DOMException("Tab switched.", "AbortError"));
+            if (containerRef.current) render(null, containerRef.current);
         };
     });
     getPlayersTabContents(props.tab, abortController.signal).then(
-        async (element: JSX.Element): Promise<void> => {
+        (element: JSX.Element): void => {
             if (!containerRef.current) return;
-            // const tempElement: HTMLDivElement = document.createElement("div");
             render(null, containerRef.current);
-            render(element, containerRef.current /* tempElement */);
-            // containerRef.current?.replaceChildren(...tempElement.children);
+            render(element, containerRef.current);
         },
-        (reason: any): void => {
+        (reason: unknown): void => {
             if (reason instanceof DOMException && reason.name === "AbortError" && reason.message === "Tab switched.") return;
             if (containerRef.current) {
+                // TODO: Replace this with a better error screen.
                 const errorElement: HTMLDivElement = document.createElement("div");
                 errorElement.style.color = "red";
                 errorElement.style.fontFamily = "monospace";
                 errorElement.style.whiteSpace = "pre";
-                errorElement.textContent =
-                    reason instanceof Error ?
-                        reason.stack?.startsWith(reason.toString()) ?
-                            reason.stack
-                        :   reason.toString() + reason.stack
-                    :   reason;
+                errorElement.textContent = stringifyError(reason);
                 render(null, containerRef.current);
                 containerRef.current.replaceChildren("Failed to load data:", errorElement);
             }
@@ -358,8 +365,8 @@ export default function PlayersTab(props: PlayersTabProps): JSX.SpecificElement<
         }
     );
     const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
-    if (!props.tab.db.isOpen()) {
-        props.tab.awaitDBOpen!.then(async (): Promise<void> => {
+    if (props.tab.db && !props.tab.db.isOpen()) {
+        void props.tab.awaitDBOpen!.then(async (): Promise<void> => {
             if (loadingScreenMessageContainerRef.current && !props.tab.cachedDBKeys) {
                 const formatter = new Intl.NumberFormat();
                 loadingScreenMessageContainerRef.current.textContent = `Reading LevelDB keys${props.tab.loadedCachedDBKeysProgress !== undefined ? `: ${formatter.format(props.tab.loadedCachedDBKeysProgress)}` : ""}...`;
@@ -381,7 +388,7 @@ export default function PlayersTab(props: PlayersTabProps): JSX.SpecificElement<
             </div>
         );
     }
-    if (!props.tab.cachedDBKeys) {
+    if (props.tab.db && !props.tab.cachedDBKeys) {
         const formatter = new Intl.NumberFormat();
         queueMicrotask(async (): Promise<void> => {
             await sleep(20);
@@ -391,7 +398,7 @@ export default function PlayersTab(props: PlayersTabProps): JSX.SpecificElement<
                 await sleep(20);
             }
         });
-        props.tab.awaitCachedDBKeys!.then((): void => {
+        void props.tab.awaitCachedDBKeys!.then((): void => {
             if (loadingScreenMessageContainerRef.current) loadingScreenMessageContainerRef.current.textContent = "";
         });
         return (
@@ -421,7 +428,10 @@ interface ClientKeyData {
     } | null /* | undefined */;
 }
 
-interface ServerKeyData {
+type ServerKeyData = ServerLevelDBKeyData | PlayerDatKeyData | LANPlayerDatKeyData | LevelDatPlayerKeyData;
+
+interface ServerLevelDBKeyData {
+    type: "ServerLevelDBKeyData";
     rawKey: Buffer;
     displayKey: string;
     // UNDONE: Uncomment the `?` and ` | undefined` when async mode is implemented.
@@ -432,59 +442,101 @@ interface ServerKeyData {
     } | null /* | undefined */;
 }
 
+interface PlayerDatKeyData {
+    type: "PlayerDatKeyData";
+    file: "player.dat";
+    displayKey: string;
+    // UNDONE: Uncomment the `?` and ` | undefined` when async mode is implemented.
+    data /* ? */: NBTSchemas.NBTSchemaTypes.PlayerDat | null /* | undefined */;
+}
+
+interface LANPlayerDatKeyData {
+    type: "LANPlayerDatKeyData";
+    file: `players/${string}`;
+    displayKey: string;
+    // UNDONE: Uncomment the `?` and ` | undefined` when async mode is implemented.
+    data /* ? */: NBTSchemas.NBTSchemaTypes.LANPlayerDat | null /* | undefined */;
+}
+
+interface LevelDatPlayerKeyData {
+    type: "LevelDatPlayerKeyData";
+    file: "level.dat"; // IDEA: Maybe also allow level.dat_old and level.dat_new, maybe even when level.dat is not invalid/corrupted.
+    displayKey: string;
+    // This key type doesn't have async mode due to requiring reading it anyways to know if it show be shown, and since there can only be one of it.
+    data: NBTSchemas.NBTSchemaTypes.FileBasedStoragePlayerData | null;
+}
+
 async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): Promise<JSX.Element> {
-    if (!tab.db) return <div>The players sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
-    if (!tab.db.isOpen() && !(await tab.awaitDBOpen ?? true)) {
-        if (tab.errorDueToEncryptedLevelDB)
+    const hasLevelDBOpenFailure: boolean = !!(tab.db && !tab.db.isOpen() && !((await tab.awaitDBOpen) ?? true));
+    function LevelDBFailureNotice(): JSX.Element {
+        if (hasLevelDBOpenFailure) {
+            if (tab.errorDueToEncryptedLevelDB) {
+                return (
+                    <Notice
+                        title="Encrypted LevelDB"
+                        subtitle="The LevelDB is encrypted. The app cannot open encrypted LevelDBs."
+                        detail="If this world is from a marketplace template, that would cause the LevelDB to be encrypted."
+                        image="access_denied"
+                    />
+                );
+            }
+            if (
+                tab.errorOnDBOpen instanceof Error &&
+                tab.errorOnDBOpen.name === "Error" &&
+                (tab.errorOnDBOpen.message.startsWith("Corruption: ") || tab.errorOnDBOpen.message.startsWith("Error: Corruption: "))
+            ) {
+                return (
+                    <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
+                        <Notice
+                            title="Corrupted LevelDB"
+                            subtitle="The LevelDB is corrupted."
+                            detail={null}
+                            image="connection_error"
+                            style={{ height: "auto" }}
+                        />
+                        <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.errorOnDBOpen)}</div>
+                    </div>
+                );
+            }
             return (
-                <Notice
-                    title="Encrypted LevelDB"
-                    subtitle="The LevelDB is encrypted. The app cannot open encrypted LevelDBs."
-                    detail="If this world is from a marketplace template, that would cause the LevelDB to be encrypted."
-                    image="access_denied"
-                />
-            );
-        return (
-            <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
-                <Notice
-                    title="LevelDB Error"
-                    subtitle="An error has occurred while opening the LevelDB."
-                    detail={null}
-                    image="generic_error"
-                    style={{ height: "auto" }}
-                />
-                <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>
-                    {tab.errorOnDBOpen instanceof Error ?
-                        `${tab.errorOnDBOpen.stack !== undefined ? tab.errorOnDBOpen.stack : tab.errorOnDBOpen.toString()}${
-                            tab.errorOnDBOpen.cause !== undefined ?
-                                `\nCaused by: ${((): unknown => {
-                                    try {
-                                        return typeof tab.errorOnDBOpen.cause === "object" ? JSON.stringify(tab.errorOnDBOpen.cause) : tab.errorOnDBOpen.cause;
-                                    } catch {
-                                        return tab.errorOnDBOpen.cause;
-                                    }
-                                })()}`
-                            :   ""
-                        }`
-                    :   String(
-                            (function (): unknown {
-                                try {
-                                    return typeof tab.errorOnDBOpen === "object" ? JSON.stringify(tab.errorOnDBOpen) : tab.errorOnDBOpen;
-                                } catch {
-                                    return tab.errorOnDBOpen;
-                                }
-                            })()
-                        )
-                    }
+                <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
+                    <Notice
+                        title="LevelDB Error"
+                        subtitle="An error has occurred while opening the LevelDB."
+                        detail={null}
+                        image="generic_error"
+                        style={{ height: "auto" }}
+                    />
+                    <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.errorOnDBOpen)}</div>
                 </div>
-            </div>
-        );
+            );
+        }
+        if (tab.corruptedDBError) {
+            return (
+                <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
+                    <Notice title="Corrupted LevelDB" subtitle="The LevelDB is corrupted." detail={null} image="connection_error" style={{ height: "auto" }} />
+                    <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.corruptedDBError)}</div>
+                </div>
+            );
+        }
+        return <></>;
     }
-    if (!tab.cachedDBKeys) await tab.awaitCachedDBKeys!;
+    if (tab.db && !tab.cachedDBKeys) await tab.awaitCachedDBKeys!;
     signal.throwIfAborted();
+    if (tab.type === "leveldb" && (hasLevelDBOpenFailure || tab.corruptedDBError)) return <LevelDBFailureNotice />;
+    const LOCAL_PLAYER_KEY_BUFFER: Buffer<ArrayBuffer> = Buffer.from("~local_player", "utf-8");
+    const LOCAL_PLAYER_EDITOR_KEY_BUFFER: Buffer<ArrayBuffer> = Buffer.from("~local_player.Editor", "utf-8");
     const keys = {
-        client: tab.cachedDBKeys!.PlayerClient,
-        server: tab.cachedDBKeys!.Player.toSorted((a: Buffer, b: Buffer): number => (a.equals(Buffer.from("~local_player", "utf-8")) ? -1 : 0)),
+        client: tab.cachedDBKeys?.PlayerClient ?? [],
+        server:
+            tab.cachedDBKeys?.Player.toSorted((a: Buffer, b: Buffer): number =>
+                a.equals(LOCAL_PLAYER_KEY_BUFFER) ? -1
+                : a.equals(LOCAL_PLAYER_EDITOR_KEY_BUFFER) ?
+                    b.equals(LOCAL_PLAYER_KEY_BUFFER) ?
+                        1
+                    :   -1
+                :   0
+            ) ?? [],
     };
     const clientKeys: ClientKeyData[] = await Promise.all(
         keys.client.map(
@@ -498,14 +550,91 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
     const serverKeys: ServerKeyData[] = await Promise.all(
         keys.server.map(
             async (key: Buffer): Promise<ServerKeyData> => ({
+                type: "ServerLevelDBKeyData",
                 rawKey: key,
                 displayKey: getKeyDisplayName(key),
                 data: await NBT.parse((await tab.db!.get(key))!).catch((): null => null),
             })
         )
     );
-    const serverToClientKeyMap: Map<string, [ClientKeyData, ...ClientKeyData[]] | undefined> = new Map();
+    try {
+        if (existsSync(path.join(tab.tempPath ?? tab.path, "players")) && (await stat(path.join(tab.tempPath ?? tab.path, "players"))).isDirectory()) {
+            const entries: LANPlayerDatKeyData[] = [];
+            for (const file of await readdir(path.join(tab.tempPath ?? tab.path, "players"), { withFileTypes: true })) {
+                if (!file.isFile()) continue;
+                if (!/^-?[0-9]+\.dat$/.test(file.name)) continue;
+                try {
+                    entries.push({
+                        type: "LANPlayerDatKeyData",
+                        file: `players/${file.name}`,
+                        displayKey: `players/${file.name}`,
+                        data: entryContentTypeToFormatMap.LANPlayerDat.parse(await readFile(path.join(tab.tempPath ?? tab.path, "players", file.name))),
+                    });
+                } catch {
+                    // TODO: Maybe add an error log here?
+                    entries.push({
+                        type: "LANPlayerDatKeyData",
+                        file: `players/${file.name}`,
+                        displayKey: `players/${file.name}`,
+                        data: null,
+                    });
+                }
+            }
+            serverKeys.unshift(...entries);
+        }
+    } catch (e) {
+        console.error("Error checking for LAN player files:", e);
+    }
+    try {
+        if (existsSync(path.join(tab.tempPath ?? tab.path, "player.dat"))) {
+            try {
+                serverKeys.unshift({
+                    type: "PlayerDatKeyData",
+                    file: "player.dat",
+                    displayKey: "player.dat",
+                    data: entryContentTypeToFormatMap.PlayerDat.parse(await readFile(path.join(tab.tempPath ?? tab.path, "player.dat"))),
+                });
+            } catch {
+                // TODO: Maybe add an error log here?
+                serverKeys.unshift({
+                    type: "PlayerDatKeyData",
+                    file: "player.dat",
+                    displayKey: "player.dat",
+                    data: null,
+                });
+            }
+        }
+    } catch (e) {
+        console.error("Error checking for player.dat file:", e);
+    }
+    // TODO: Add support for level.dat_old and level.dat_new.
+    try {
+        if (existsSync(path.join(tab.tempPath ?? tab.path, "level.dat"))) {
+            try {
+                const playerData: NBTSchemas.NBTSchemaTypes.FileBasedStoragePlayerData | undefined = (
+                    await entryContentTypeToFormatMap.LevelDat.parse(await readFile(path.join(tab.tempPath ?? tab.path, "level.dat")))
+                ).value.Player;
+                if (playerData) {
+                    serverKeys.unshift({
+                        type: "LevelDatPlayerKeyData",
+                        file: "level.dat",
+                        displayKey: "level.dat",
+                        data: playerData,
+                    });
+                }
+            } catch {
+                // TODO: Maybe add an error log here?
+            }
+        }
+    } catch (e) {
+        console.error("Error checking for level.dat file:", e);
+    }
+    const serverToClientKeyMap = new Map<string, [ClientKeyData, ...ClientKeyData[]] | undefined>();
     serverKeys.forEach((serverKey: ServerKeyData): void => {
+        if (serverKey.type === "PlayerDatKeyData") {
+            serverToClientKeyMap.set(serverKey.displayKey, undefined);
+            return;
+        }
         const correspondingClientKeys: ClientKeyData[] = clientKeys.filter(
             (clientKey: ClientKeyData): boolean => clientKey.data?.parsed.value.ServerId?.value === serverKey.displayKey
         );
@@ -514,20 +643,26 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
             correspondingClientKeys[0] === undefined ? undefined : (correspondingClientKeys as [ClientKeyData, ...ClientKeyData[]])
         );
     });
-    const clientToServerKeyMap: Map<string, ServerKeyData> = new Map();
+    const clientToServerKeyMap = new Map<string, ServerLevelDBKeyData>();
     clientKeys.forEach(
         (clientKey: ClientKeyData): void =>
             void clientToServerKeyMap.set(
                 clientKey.displayKey,
-                serverKeys.find((serverKey: ServerKeyData): boolean => serverKey.displayKey === clientKey.data?.parsed.value.ServerId?.value)!
+                serverKeys.find(
+                    (serverKey: ServerKeyData): serverKey is ServerLevelDBKeyData =>
+                        serverKey.type === "ServerLevelDBKeyData" && serverKey.displayKey === clientKey.data?.parsed.value.ServerId?.value
+                )!
             )
     );
-    let dynamicProperties: NBT.NBT | undefined = await tab
-        .db!.get("DynamicProperties")
-        .then((data: Buffer | null): Promise<NBT.NBT> | undefined =>
-            data ? NBT.parse(data!).then((data: { parsed: NBT.NBT; type: NBT.NBTFormat; metadata: NBT.Metadata }): NBT.NBT => data.parsed) : undefined
-        )
-        .catch((e: any): undefined => (console.error(e), undefined));
+    const dynamicProperties: NBT.NBT | undefined =
+        !(hasLevelDBOpenFailure || tab.corruptedDBError) ?
+            await tab.db
+                ?.get("DynamicProperties")
+                .then((data: Buffer | null): Promise<NBT.NBT> | undefined =>
+                    data ? NBT.parse(data).then((data: { parsed: NBT.NBT; type: NBT.NBTFormat; metadata: NBT.Metadata }): NBT.NBT => data.parsed) : undefined
+                )
+                .catch((e: unknown): undefined => (console.error(e), undefined))
+        :   undefined;
     // console.log(dynamicProperties);
     let mode: ConfigConstants.views.Players.PlayersTabMode = config.views.players.mode;
     let tablesContents: JSX.Element[][] = await Promise.all(
@@ -544,6 +679,9 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                 })
         )
     );
+    if (!(clientKeys.length || serverKeys.length) && (hasLevelDBOpenFailure || tab.corruptedDBError)) {
+        return <LevelDBFailureNotice />;
+    }
     function Contents(): JSX.Element {
         const tablesContainerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
         const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
@@ -566,6 +704,11 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                         (sectionID: (typeof ConfigConstants.views.Players.playersTabModeToSectionIDs)[typeof mode][number], index: number): JSX.Element => {
                             function Test1(): JSX.Element {
                                 const bodyRef: RefObject<HTMLTableSectionElement> = useRef<HTMLTableSectionElement>(null);
+                                useEffect((): (() => void) => {
+                                    return (): void => {
+                                        if (bodyRef.current) render(null, bodyRef.current);
+                                    };
+                                });
                                 // const [columnHeadersContextMenu_isOpen, columnHeadersContextMenu_setOpen] = useState(false);
                                 // const [columnHeadersContextMenu_anchorPoint, columnHeadersContextMenu_setAnchorPoint] = useState({ x: 0, y: 0 });
                                 const headerName = ConfigConstants.views.Players.playersTabModeSectionHeaderNames[mode][index];
@@ -623,13 +766,8 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                             totalPages={Math.ceil(tablesContents[index]!.length / 20)}
                                                             onPageChange={(page: number): void => {
                                                                 if (!bodyRef.current) return;
-                                                                // let tempElement: HTMLDivElement = document.createElement("div");
                                                                 render(null, bodyRef.current);
-                                                                render(
-                                                                    <>{...tablesContents[index]!.slice((page - 1) * 20, page * 20)}</>,
-                                                                    bodyRef.current /* tempElement */
-                                                                );
-                                                                // bodyRef.current.replaceChildren(...tempElement.children);
+                                                                render(<>{...tablesContents[index]!.slice((page - 1) * 20, page * 20)}</>, bodyRef.current);
                                                             }}
                                                         />
                                                     </td>
@@ -646,6 +784,7 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
             );
         }
         async function updateTablesContents(reloadData: boolean): Promise<void> {
+            // TODO: Add an error handler to this function.
             if (!tablesContainerRef.current) return;
             if (reloadData) {
                 mode = config.views.players.mode;
@@ -680,7 +819,7 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                             clientKeyList
                                                 .map((key: ClientKeyData): ServerKeyData | undefined => clientToServerKeyMap.get(key.displayKey))
                                                 .filter((key: ServerKeyData | undefined): key is ServerKeyData => key !== undefined)
-                                                .sort((a: ServerKeyData, b: ServerKeyData): number => clientKeys.indexOf(a) - clientKeys.indexOf(b))
+                                                .sort((a: ServerKeyData, b: ServerKeyData): number => serverKeys.indexOf(a) - serverKeys.indexOf(b))
                                         ),
                                     ];
                             return await getPlayersTabContentsRows({
@@ -696,10 +835,8 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                     )
                 );
             }
-            // const tempElement: HTMLDivElement = document.createElement("div");
             render(null, tablesContainerRef.current);
-            render(<TablesContents />, tablesContainerRef.current /* tempElement */);
-            // tablesContainerRef.current.replaceChildren(...tempElement.children);
+            render(<TablesContents />, tablesContainerRef.current);
         }
         let clientQuery: Omit<TabManagerTab_LevelDBSearchQuery, "searchTargets"> & {
             searchTargets: {
@@ -774,27 +911,61 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
             ),
         };
         let serverQuery: Omit<TabManagerTab_LevelDBSearchQuery, "searchTargets"> & {
-            searchTargets: {
-                key: Buffer<ArrayBufferLike>;
-                displayKey: string;
-                value:
-                    | {
-                          parsed: NBT.NBT;
-                          type: NBT.NBTFormat;
-                          metadata: NBT.Metadata;
-                      }
-                    | null
-                    | undefined;
-                valueType: {
-                    readonly type: "NBT";
-                };
-                contentType: "Player";
-                data: ServerKeyData;
-                searchableContents: string[];
-            }[];
+            searchTargets: (
+                | {
+                      key: Buffer<ArrayBufferLike>;
+                      displayKey: string;
+                      value:
+                          | {
+                                parsed: NBT.NBT;
+                                type: NBT.NBTFormat;
+                                metadata: NBT.Metadata;
+                            }
+                          | null
+                          | undefined;
+                      valueType: {
+                          readonly type: "NBT";
+                      };
+                      contentType: "Player";
+                      data: ServerLevelDBKeyData;
+                      searchableContents: string[];
+                  }
+                | {
+                      key: Buffer<ArrayBufferLike>;
+                      displayKey: string;
+                      value: ReturnType<typeof entryContentTypeToFormatMap.PlayerDat.parse> /* TEMP */ | null | undefined;
+                      valueType: typeof entryContentTypeToFormatMap.PlayerDat;
+                      contentType: "PlayerDat";
+                      data: PlayerDatKeyData;
+                      searchableContents: string[];
+                  }
+                | {
+                      key: Buffer<ArrayBufferLike>;
+                      displayKey: string;
+                      value: NBTSchemas.NBTSchemaTypes.LANPlayerDat | null | undefined;
+                      valueType: typeof entryContentTypeToFormatMap.LANPlayerDat;
+                      contentType: "LANPlayerDat";
+                      data: LANPlayerDatKeyData;
+                      searchableContents: string[];
+                  }
+                | {
+                      key: Buffer<ArrayBufferLike>;
+                      displayKey: string;
+                      value: NBTSchemas.NBTSchemaTypes.LevelDat["value"]["Player"] | null;
+                      valueType: {
+                          readonly type: "custom";
+                          readonly resultType: "JSONNBT";
+                          parse(_data: Buffer): never;
+                          serialize(_data: NBT.Compound): never;
+                      };
+                      contentType: "LevelDat";
+                      data: LevelDatPlayerKeyData;
+                      searchableContents: string[];
+                  }
+            )[];
         } = {
-            searchTargets: serverKeys.map(
-                (key: ServerKeyData) =>
+            searchTargets: serverKeys.map((key: ServerKeyData) =>
+                key.type === "ServerLevelDBKeyData" ?
                     ({
                         key: key.rawKey,
                         displayKey: key.displayKey,
@@ -861,7 +1032,126 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                 return playerName;
                             },
                         },
-                    }) as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number]
+                    } as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number])
+                : key.type === "LANPlayerDatKeyData" ?
+                    ({
+                        key: Buffer.from(key.file, "utf-8"),
+                        displayKey: key.displayKey,
+                        value: key.data,
+                        valueType: entryContentTypeToFormatMap.LANPlayerDat,
+                        contentType: "LANPlayerDat",
+                        data: key,
+                        searchableContents: [
+                            key.displayKey,
+                            ((): string => {
+                                try {
+                                    // return prettyPrintSNBT(prismarineToSNBT(key.data.parsed), { indent: 0 });
+                                    // Disable directly searching SNBT.
+                                    return "";
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                        ],
+                        customDataFields: {
+                            // TODO: Uncomment the below line and implement a search query for checking for entries with invalid data.
+                            // hasInvalidData: key.data === null,
+                            contents: ((): string => {
+                                if (key.data === null) return "";
+                                try {
+                                    return prettyPrintSNBT(prismarineToSNBT(key.data), { indent: 0 });
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                            msa_id: undefined,
+                            self_signed_id: undefined,
+                            server_id: undefined,
+                            name: undefined,
+                        },
+                    } as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number])
+                : key.type === "LevelDatPlayerKeyData" ?
+                    ({
+                        key: Buffer.from(key.file, "utf-8"),
+                        displayKey: key.displayKey,
+                        value: key.data,
+                        valueType: {
+                            type: "custom",
+                            resultType: "JSONNBT",
+                            parse(_data: Buffer): never {
+                                throw new TypeError("Illegal invocation");
+                            },
+                            serialize(_data: NBT.Compound): never {
+                                throw new TypeError("Illegal invocation");
+                            },
+                        },
+                        contentType: "LevelDat",
+                        data: key,
+                        searchableContents: [
+                            key.displayKey,
+                            ((): string => {
+                                try {
+                                    // return prettyPrintSNBT(prismarineToSNBT(key.data.parsed), { indent: 0 });
+                                    // Disable directly searching SNBT.
+                                    return "";
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                        ],
+                        customDataFields: {
+                            // TODO: Uncomment the below line and implement a search query for checking for entries with invalid data.
+                            // hasInvalidData: key.data === null,
+                            contents: ((): string => {
+                                if (key.data === null) return "";
+                                try {
+                                    return prettyPrintSNBT(prismarineToSNBT(key.data), { indent: 0 });
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                            msa_id: undefined,
+                            self_signed_id: undefined,
+                            server_id: undefined,
+                            name: undefined,
+                        },
+                    } as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number])
+                :   ({
+                        key: Buffer.from(key.file, "utf-8"),
+                        displayKey: key.displayKey,
+                        value: key.data,
+                        valueType: entryContentTypeToFormatMap.PlayerDat,
+                        contentType: "PlayerDat",
+                        data: key,
+                        searchableContents: [
+                            key.displayKey,
+                            ((): string => {
+                                try {
+                                    // return prettyPrintSNBT(prismarineToSNBT(key.data.parsed), { indent: 0 });
+                                    // Disable directly searching SNBT.
+                                    return "";
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                        ],
+                        customDataFields: {
+                            // TODO: Uncomment the below line and implement a search query for checking for entries with invalid data.
+                            // hasInvalidData: key.data === null,
+                            contents: ((): string => {
+                                if (key.data === null) return "";
+                                try {
+                                    return prettyPrintSNBT(prismarineToSNBT(key.data), { indent: 0 });
+                                } catch {
+                                    return "";
+                                }
+                            })(),
+                            msa_id: undefined,
+                            self_signed_id: undefined,
+                            server_id: undefined,
+                            name: undefined,
+                        },
+                    } as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number])
             ),
         };
         useEffect((): (() => void) => {
@@ -881,22 +1171,22 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                 `ERROR: No placeholder mapping for search mode: ${config.views.players.modeSettings.raw.searchMode}`;
                             break searchModeHandler;
                         default:
-                            console.error(new TypeError(`Unknown mode: ${newModeValue}`, { cause: newModeValue }));
+                            console.error(new TypeError(`Unknown mode: ${newModeValue as string}`, { cause: newModeValue }));
                             searchRefs.rawTabMode_searchModeDropdown.current.hidden = true;
                             if (!searchRefs.searchTextBox.current) break searchModeHandler;
                             searchRefs.searchTextBox.current.placeholder = "Search...";
                             break searchModeHandler;
                     }
                 }
-                updateTablesContents(true);
+                void updateTablesContents(true);
             }
             function onSimpleModeColumnsChanged(): void {
                 if (mode !== "simple") return;
-                updateTablesContents(false);
+                void updateTablesContents(false);
             }
             function onRawModeColumnsChanged(): void {
                 if (mode !== "raw") return;
-                updateTablesContents(false);
+                void updateTablesContents(false);
             }
             config.on("settingChanged:views.players.mode", onModeChanged);
             config.on("settingChanged:views.players.modeSettings.simple.columns", onSimpleModeColumnsChanged);
@@ -907,9 +1197,10 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                 config.off("settingChanged:views.players.modeSettings.simple.columns", onSimpleModeColumnsChanged);
                 config.off("settingChanged:views.players.modeSettings.raw.sections.client.columns", onRawModeColumnsChanged);
                 config.off("settingChanged:views.players.modeSettings.raw.sections.server.columns", onRawModeColumnsChanged);
+                if (tablesContainerRef.current) render(null, tablesContainerRef.current);
             };
         });
-        let lastHideErrorPopupFunction: (() => void) | undefined = undefined;
+        let lastHideErrorPopupFunction: (() => void) | undefined;
         const rawTabMode_searchModeToSearchBarPlaceholderMap: Readonly<Record<ConfigConstants.views.Players.RawTabMode_SearchMode, string>> = {
             grouped: "Search...",
             client: "Search client entries...",
@@ -1071,10 +1362,10 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                 case "server":
                                                     return [...universalKeywords, ...serverExclusiveKeywords, ...serverCompatibleClientExclusiveKeywords];
                                                 default:
-                                                    throw new TypeError(`Unknown search mode: ${searchMode}`);
+                                                    throw new TypeError(`Unknown search mode: ${searchMode as string}`);
                                             }
                                         default:
-                                            throw new TypeError(`Unknown mode: ${mode}`);
+                                            throw new TypeError(`Unknown mode: ${mode as string}`);
                                     }
                                 }
                                 /**
@@ -1102,10 +1393,10 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                 case "server":
                                                     return ["typeid", "nbt", "uuid"];
                                                 default:
-                                                    throw new TypeError(`Unknown search mode: ${searchMode}`);
+                                                    throw new TypeError(`Unknown search mode: ${searchMode as string}`);
                                             }
                                         default:
-                                            throw new TypeError(`Unknown mode: ${mode}`);
+                                            throw new TypeError(`Unknown mode: ${mode as string}`);
                                     }
                                 }
                                 /**
@@ -1155,10 +1446,10 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                         { keyword: "server_id", options: {} },
                                                     ];
                                                 default:
-                                                    throw new TypeError(`Unknown search mode: ${searchMode}`);
+                                                    throw new TypeError(`Unknown search mode: ${searchMode as string}`);
                                             }
                                         default:
-                                            throw new TypeError(`Unknown mode: ${mode}`);
+                                            throw new TypeError(`Unknown mode: ${mode as string}`);
                                     }
                                 }
                                 const keywordsForMode: readonly (typeof keywords)[number][] = getKeywordsForMode(mode);
@@ -1202,24 +1493,25 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                     });
                                 }
                                 for (const key in queryData) {
+                                    if (!Object.hasOwn(queryData, key)) continue;
                                     if (getKeywordedOperators<string>(keywords).includes(key)) {
                                         if (getKeywordedOperators<string>(keywordsForMode).includes(key)) continue;
                                         showError({
                                             message: `The following filter is not supported in ${mode} mode${
                                                 mode === "raw" ? ` in ${searchMode} search mode` : ""
-                                            }: ${keywordPrefixOperators.includes(key.slice(0, 1) as any) ? key.slice(1) : key}`,
+                                            }: ${keywordPrefixOperators.includes(key.slice(0, 1) as never) ? key.slice(1) : key}`,
                                         });
                                         return;
                                     }
                                     if (
-                                        !keywordPrefixOperators.includes(key.slice(0, 1) as any) &&
-                                        keywords.includes(key.slice(1) as any) &&
+                                        !keywordPrefixOperators.includes(key.slice(0, 1) as never) &&
+                                        keywords.includes(key.slice(1) as never) &&
                                         /^[^a-z0-9]$/i.test(key.slice(0, 1))
                                     ) {
                                         showError({ message: `Unknown operator: ${key.slice(0, 1)}` });
-                                    } else if (!keywordedOperators.includes(key as any)) {
+                                    } else if (!keywordedOperators.includes(key as never)) {
                                         showError({
-                                            message: `Unknown filter: ${keywordPrefixOperators.includes(key.slice(0, 1) as any) ? key.slice(1) : key}`,
+                                            message: `Unknown filter: ${keywordPrefixOperators.includes(key.slice(0, 1) as never) ? key.slice(1) : key}`,
                                         });
                                     } else {
                                         showError({ message: `Operator ${key.slice(0, 1)} is not supported for filter: ${key.slice(1)}` });
@@ -1259,17 +1551,19 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                     function parseNBTQueries(queries: string[]): TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery[] {
                                         return queries
                                             .map((v: string): TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined => {
-                                                let data: TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined = undefined;
+                                                let data: TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined;
                                                 try {
-                                                    const val: any = JSON.parse(v);
+                                                    const val: unknown = JSON.parse(v);
                                                     if (typeof val !== "object") {
+                                                        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
                                                         switch (typeof val) {
                                                             // case "string":
                                                             //     if ()
                                                             default:
-                                                                throw new Error();
+                                                                throw new SyntaxError(`Expected a JSON object for NBT query, but got ${typeof val} instead.`);
                                                         }
                                                     } else {
+                                                        if (val === null) throw new SyntaxError("Expected a JSON object for NBT query, but got null instead.");
                                                         if (
                                                             [
                                                                 "path",
@@ -1283,13 +1577,13 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                         ) {
                                                             data = val;
                                                         } else {
-                                                            throw new Error();
+                                                            throw new SyntaxError("Missing known fields for NBT query.");
                                                         }
                                                     }
-                                                } catch {
+                                                } catch (e) {
                                                     if (v.split("=").length === 2) {
                                                         let [key, value] = v.split("=");
-                                                        let tagType: NBT.TagType | undefined = undefined;
+                                                        let tagType: NBT.TagType | undefined;
                                                         if (key?.includes(":")) {
                                                             let preKey: string;
                                                             [preKey, key] = key.split(":") as [preKey: string, key: string, ...string[]];
@@ -1299,15 +1593,17 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                                                 }
                                                             }
                                                         }
-                                                        let path: string[] | undefined = key?.split("/");
+                                                        const path: string[] | undefined = key?.split("/");
                                                         data = {};
                                                         data.key = key;
                                                         data.value = value;
                                                         data.path = path;
                                                         data.tagType = tagType;
                                                     } else {
+                                                        // TODO: The actual error should be displayed in the error message. #54
+                                                        reportError(e); // TEMP: Remove this once the actual error is included in the error message.
                                                         showError({ message: `Invalid NBT query: ${v}` });
-                                                        throw new Error("Error to return but already handled.");
+                                                        throw new Error("Error to return but already handled.", { cause: e });
                                                     }
                                                 }
                                                 return data;
@@ -1520,17 +1816,10 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                                 }
                                 if (searchRefs.searchTextBox.current) searchRefs.searchTextBox.current.blur();
                                 if (tablesContainerRef.current) {
-                                    // const tempElement: HTMLDivElement = document.createElement("div");
                                     render(null, tablesContainerRef.current);
-                                    render(
-                                        <div style="width: 100%; height: 100%; position: fixed; bottom: 0; left: 0; display: flex; flex-direction: row; overflow: auto;">
-                                            <LoadingScreenContents messageContainerRef={loadingScreenMessageContainerRef} />
-                                        </div>,
-                                        tablesContainerRef.current // tempElement
-                                    );
-                                    // tablesContainerRef.current.replaceChildren(...tempElement.children);
+                                    render(<LoadingScreenContents messageContainerRef={loadingScreenMessageContainerRef} />, tablesContainerRef.current);
                                 }
-                                updateTablesContents(true);
+                                void updateTablesContents(true);
                             } catch (e) {
                                 if (e instanceof Error && e.message === "Error to return but already handled.") return;
                                 throw e;
@@ -1545,7 +1834,7 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                         class="search-help-button piximg invert_on_light_theme"
                         title="Help"
                         onClick={(): void => {
-                            let containerElement: HTMLDivElement = document.createElement("div");
+                            const containerElement: HTMLDivElement = document.createElement("div");
                             containerElement.style.display = "contents";
                             function OverlaySearchSyntaxHelpMenu(): JSX.SpecificElement<"div"> {
                                 const overlayElementRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
@@ -1571,15 +1860,17 @@ async function getPlayersTabContents(tab: TabManagerTab, signal: AbortSignal): P
                     </button>
                     <div class="search-text-box-error-popup" ref={searchRefs.searchTextBoxErrorPopup}></div>
                 </div>
-                <div style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
+                <div class="fill-available-when-contains-loading-screen" style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
                     <TablesContents />
                 </div>
+                {(hasLevelDBOpenFailure || tab.corruptedDBError) && <LevelDBFailureNotice />}
             </>
         );
     }
     return <Contents />;
 }
 
+// eslint-disable-next-line @typescript-eslint/require-await -- TEMP
 async function getPlayersTabContentsRows(data: {
     /**
      * The tab manager tab.
@@ -1600,7 +1891,7 @@ async function getPlayersTabContentsRows(data: {
     /**
      * The full map of client key data to server key data (including what isn't going to be displayed).
      */
-    clientToServerKeyMap: Map<string, ServerKeyData>;
+    clientToServerKeyMap: Map<string, ServerLevelDBKeyData>;
     dynamicProperties?: NBT.NBT | undefined;
     /**
      * The mode of the tab.
@@ -1612,42 +1903,135 @@ async function getPlayersTabContentsRows(data: {
         case "simple": {
             const columns = config.views.players.modeSettings.simple.columns;
             return data.serverKeys.map((serverKey: ServerKeyData): JSX.Element => {
-                const correspondingClientKeys: [ClientKeyData, ...ClientKeyData[]] | undefined = data.serverToClientKeyMap.get(serverKey.displayKey);
+                // const correspondingClientKeys: [ClientKeyData, ...ClientKeyData[]] | undefined = data.serverToClientKeyMap.get(serverKey.displayKey);
                 // console.log(serverKey, clientKey);
                 // Add the ability to get the player's name from dynamic properties, it should be able to get it from both
                 // 8Crafter's Server Utilities & Debug Sticks, and a custom behavior pack advertised here that saved the
                 // player's name to a player dynamic property specifically for being accessed here.
-                // Add a context menu to the individual rows to set player name.
+                // TODO: Add a context menu to the individual rows to set player name.
                 function onEntryMiddleClick(_event: TargetedMouseEvent<HTMLTableRowElement>): void {
-                    data.tab.openTab(
-                        {
-                            // TODO: In the future, add support for getting their skin head or profile picture.
-                            contentType: "Player",
-                            icon: "auto",
-                            name: serverKey.displayKey,
-                            parentTab: data.tab,
-                            target: {
-                                type: "LevelDBEntry",
-                                key: serverKey.rawKey,
-                            },
-                        },
-                        false
-                    );
+                    switch (serverKey.type) {
+                        case "ServerLevelDBKeyData":
+                            data.tab.openTab(
+                                {
+                                    // TODO: In the future, add support for getting their skin head or profile picture.
+                                    contentType: "Player",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "LevelDBEntry",
+                                        key: serverKey.rawKey,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "PlayerDatKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "PlayerDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "LANPlayerDatKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "LANPlayerDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "LevelDatPlayerKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "LevelDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        default:
+                            throw new TypeError(`Unknown server key type: ${(serverKey as ServerKeyData).type}`);
+                    }
                 }
                 return (
                     <tr
                         onDblClick={(): void => {
-                            data.tab.openTab({
-                                // TODO: In the future, add support for getting their skin head or profile picture.
-                                contentType: "Player",
-                                icon: "auto",
-                                name: serverKey.displayKey,
-                                parentTab: data.tab,
-                                target: {
-                                    type: "LevelDBEntry",
-                                    key: serverKey.rawKey,
-                                },
-                            });
+                            switch (serverKey.type) {
+                                case "ServerLevelDBKeyData":
+                                    data.tab.openTab({
+                                        // TODO: In the future, add support for getting their skin head or profile picture.
+                                        contentType: "Player",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "LevelDBEntry",
+                                            key: serverKey.rawKey,
+                                        },
+                                    });
+                                    break;
+                                case "PlayerDatKeyData":
+                                    data.tab.openTab({
+                                        contentType: "PlayerDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                case "LANPlayerDatKeyData":
+                                    data.tab.openTab({
+                                        contentType: "LANPlayerDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                case "LevelDatPlayerKeyData":
+                                    data.tab.openTab({
+                                        contentType: "LevelDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                default:
+                                    throw new TypeError(`Unknown server key type: ${(serverKey as ServerKeyData).type}`);
+                            }
                         }}
                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                             // Treat Alt+Click as a middle click.
@@ -1678,6 +2062,37 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    // TEMP: When I add the ability to manually define player names, it should allow legacy player data too.
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from the player.dat file, the name of a player.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from a players/<ID>.dat file, the name of a players/<ID>.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from the level.dat file, the name of a level.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
                                     const UUID: bigint | undefined =
                                         data.dynamicProperties && serverKey.data.parsed.value.UniqueID?.type === "long" ?
                                             toLong(serverKey.data.parsed.value.UniqueID.value)
@@ -1690,26 +2105,24 @@ async function getPlayersTabContentsRows(data: {
                                                         <span style="color: red;">null</span>
                                                     </td>
                                                 );
-                                            } else {
-                                                return (
-                                                    <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
-                                                        <span style="color: red;">null</span>
-                                                    </td>
-                                                );
                                             }
-                                        } else {
                                             return (
-                                                <td
-                                                    title={
-                                                        "This player's name was not found in the world's dynamic properties. " +
-                                                        "This is because the world has no saved dynamic properties."
-                                                    }
-                                                    style={{ cursor: "help" }}
-                                                >
-                                                    <span style="color: red;">N/A</span>
+                                                <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
+                                                    <span style="color: red;">null</span>
                                                 </td>
                                             );
                                         }
+                                        return (
+                                            <td
+                                                title={
+                                                    "This player's name was not found in the world's dynamic properties. " +
+                                                    "This is because the world has no saved dynamic properties."
+                                                }
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
                                     }
                                     const playerName: string | null = getPlayerNameFromUUIDSync(data.dynamicProperties!, UUID);
                                     if (!playerName) {
@@ -1744,6 +2157,35 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td title="This player is stored in player.dat, and player.dat players do not have UUIDs." style="cursor: help;">
+                                                <span style="color: yellow;">&lt;player.dat&gt;</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData") {
+                                        const rakNetId: string | undefined = serverKey.file.split("/")[1]?.split(".")[0];
+                                        if (rakNetId !== undefined) {
+                                            return (
+                                                <td title="This is actually the player's RakNet ID, and not their UUID." style="cursor: help;">
+                                                    <span style="color: color-mix(in lab, var(--text-color) 65%, yellow);">{rakNetId}</span>
+                                                </td>
+                                            );
+                                        }
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td title="This player is stored in level.dat, and level.dat players do not have UUIDs." style="cursor: help;">
+                                                <span style="color: yellow;">&lt;level.dat&gt;</span>
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
                                             {serverKey.data.parsed.value.UniqueID?.type === "long" ?
@@ -1763,6 +2205,17 @@ async function getPlayersTabContentsRows(data: {
                                         return (
                                             <td>
                                                 <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
                                             </td>
                                         );
                                     }
@@ -1786,7 +2239,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 1 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 1 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #5f5;">Operator</span>
                                                 : (
@@ -1799,7 +2252,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 1 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #8f5;">Operator (No TP)</span>
                                                 : (
@@ -1812,7 +2265,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 0 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #55f;">Member</span>
                                                 : (
@@ -1825,11 +2278,17 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 0 },
                                                         opencontainers: { value: 0 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #f55;">Visitor</span>
                                                 :   <span style="color: #ff5;">Custom</span>
                                             :   <span style="color: red;">null</span>}
+                                        </td>
+                                    );
+                                default:
+                                    return (
+                                        <td>
+                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
                                         </td>
                                     );
                             }
@@ -1924,26 +2383,24 @@ async function getPlayersTabContentsRows(data: {
                                                         <span style="color: red;">null</span>
                                                     </td>
                                                 );
-                                            } else {
-                                                return (
-                                                    <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
-                                                        <span style="color: red;">null</span>
-                                                    </td>
-                                                );
                                             }
-                                        } else {
                                             return (
-                                                <td
-                                                    title={
-                                                        "This player's name was not found in the world's dynamic properties. " +
-                                                        "This is because the world has no saved dynamic properties."
-                                                    }
-                                                    style={{ cursor: "help" }}
-                                                >
-                                                    <span style="color: red;">N/A</span>
+                                                <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
+                                                    <span style="color: red;">null</span>
                                                 </td>
                                             );
                                         }
+                                        return (
+                                            <td
+                                                title={
+                                                    "This player's name was not found in the world's dynamic properties. " +
+                                                    "This is because the world has no saved dynamic properties."
+                                                }
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
                                     }
                                     const playerName: string | null = getPlayerNameFromUUIDSync(data.dynamicProperties!, UUID);
                                     if (!playerName) {
@@ -2011,6 +2468,12 @@ async function getPlayersTabContentsRows(data: {
                                         );
                                     }
                                     return <td>{clientKey.data.parsed.value.ServerId?.value ?? <span style="color: red;">null</span>}</td>;
+                                default:
+                                    return (
+                                        <td>
+                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                        </td>
+                                    );
                             }
                         })}
                     </tr>
@@ -2021,33 +2484,128 @@ async function getPlayersTabContentsRows(data: {
             const columns = config.views.players.modeSettings.raw.sections.server.columns;
             return data.serverKeys.map((serverKey: ServerKeyData): JSX.Element => {
                 function onEntryMiddleClick(_event: TargetedMouseEvent<HTMLTableRowElement>): void {
-                    data.tab.openTab(
-                        {
-                            // TODO: In the future, add support for getting their skin head or profile picture.
-                            contentType: "Player",
-                            icon: "resource://images/ui/glyphs/icon_steve_server.png",
-                            name: serverKey.displayKey,
-                            target: {
-                                type: "LevelDBEntry",
-                                key: serverKey.rawKey,
-                            },
-                        },
-                        false
-                    );
+                    switch (serverKey.type) {
+                        case "ServerLevelDBKeyData":
+                            data.tab.openTab(
+                                {
+                                    // TODO: In the future, add support for getting their skin head or profile picture.
+                                    contentType: "Player",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "LevelDBEntry",
+                                        key: serverKey.rawKey,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "PlayerDatKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "PlayerDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "LANPlayerDatKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "LANPlayerDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        case "LevelDatPlayerKeyData":
+                            data.tab.openTab(
+                                {
+                                    contentType: "LevelDat",
+                                    icon: "auto",
+                                    name: serverKey.displayKey,
+                                    parentTab: data.tab,
+                                    target: {
+                                        type: "File",
+                                        path: serverKey.file,
+                                    },
+                                },
+                                false
+                            );
+                            break;
+                        default:
+                            throw new TypeError(`Unknown server key type: ${(serverKey as ServerKeyData).type}`);
+                    }
                 }
                 return (
                     <tr
                         onDblClick={(): void => {
-                            data.tab.openTab({
-                                // TODO: In the future, add support for getting their skin head or profile picture.
-                                contentType: "Player",
-                                icon: "resource://images/ui/glyphs/icon_steve_server.png",
-                                name: serverKey.displayKey,
-                                target: {
-                                    type: "LevelDBEntry",
-                                    key: serverKey.rawKey,
-                                },
-                            });
+                            switch (serverKey.type) {
+                                case "ServerLevelDBKeyData":
+                                    data.tab.openTab({
+                                        // TODO: In the future, add support for getting their skin head or profile picture.
+                                        contentType: "Player",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "LevelDBEntry",
+                                            key: serverKey.rawKey,
+                                        },
+                                    });
+                                    break;
+                                case "PlayerDatKeyData":
+                                    data.tab.openTab({
+                                        contentType: "PlayerDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                case "LANPlayerDatKeyData":
+                                    data.tab.openTab({
+                                        contentType: "LANPlayerDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                case "LevelDatPlayerKeyData":
+                                    data.tab.openTab({
+                                        contentType: "LevelDat",
+                                        icon: "auto",
+                                        name: serverKey.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "File",
+                                            path: serverKey.file,
+                                        },
+                                    });
+                                    break;
+                                default:
+                                    throw new TypeError(`Unknown server key type: ${(serverKey as ServerKeyData).type}`);
+                            }
                         }}
                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                             // Treat Alt+Click as a middle click.
@@ -2101,6 +2659,37 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    // TEMP: When I add the ability to manually define player names, it should allow legacy player data too.
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from the player.dat file, the name of a player.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from a players/<ID>.dat file, the name of a players/<ID>.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td
+                                                title="This player is from the level.dat file, the name of a level.dat player cannot be detected."
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
                                     const UUID: bigint | undefined =
                                         data.dynamicProperties && serverKey.data.parsed.value.UniqueID?.type === "long" ?
                                             toLong(serverKey.data.parsed.value.UniqueID.value)
@@ -2113,26 +2702,24 @@ async function getPlayersTabContentsRows(data: {
                                                         <span style="color: red;">null</span>
                                                     </td>
                                                 );
-                                            } else {
-                                                return (
-                                                    <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
-                                                        <span style="color: red;">null</span>
-                                                    </td>
-                                                );
                                             }
-                                        } else {
                                             return (
-                                                <td
-                                                    title={
-                                                        "This player's name was not found in the world's dynamic properties. " +
-                                                        "This is because the world has no saved dynamic properties."
-                                                    }
-                                                    style={{ cursor: "help" }}
-                                                >
-                                                    <span style="color: red;">N/A</span>
+                                                <td title="This player's UniqueID NBT tag is missing." style={{ cursor: "help" }}>
+                                                    <span style="color: red;">null</span>
                                                 </td>
                                             );
                                         }
+                                        return (
+                                            <td
+                                                title={
+                                                    "This player's name was not found in the world's dynamic properties. " +
+                                                    "This is because the world has no saved dynamic properties."
+                                                }
+                                                style={{ cursor: "help" }}
+                                            >
+                                                <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
                                     }
                                     const playerName: string | null = getPlayerNameFromUUIDSync(data.dynamicProperties!, UUID);
                                     if (!playerName) {
@@ -2167,6 +2754,35 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td title="This player is stored in player.dat, and player.dat players do not have UUIDs." style="cursor: help;">
+                                                <span style="color: yellow;">&lt;player.dat&gt;</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData") {
+                                        const rakNetId: string | undefined = serverKey.file.split("/")[1]?.split(".")[0];
+                                        if (rakNetId !== undefined) {
+                                            return (
+                                                <td title="This is actually the player's RakNet ID, and not their UUID." style="cursor: help;">
+                                                    <span style="color: color-mix(in lab, var(--text-color) 65%, yellow);">{rakNetId}</span>
+                                                </td>
+                                            );
+                                        }
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td title="This player is stored in level.dat, and level.dat players do not have UUIDs." style="cursor: help;">
+                                                <span style="color: yellow;">&lt;level.dat&gt;</span>
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
                                             {serverKey.data.parsed.value.UniqueID?.type === "long" ?
@@ -2189,6 +2805,17 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td
                                             title={
@@ -2208,7 +2835,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 1 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 1 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #5f5;">Operator</span>
                                                 : (
@@ -2221,7 +2848,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 1 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #8f5;">Operator (No TP)</span>
                                                 : (
@@ -2234,7 +2861,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 0 },
                                                         opencontainers: { value: 1 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #55f;">Member</span>
                                                 : (
@@ -2247,7 +2874,7 @@ async function getPlayersTabContentsRows(data: {
                                                         op: { value: 0 },
                                                         opencontainers: { value: 0 },
                                                         teleport: { value: 0 },
-                                                    } as DeepPartial<NBT.Compound["value"]>)
+                                                    })
                                                 ) ?
                                                     <span style="color: #f55;">Visitor</span>
                                                 :   <span style="color: #ff5;">Custom</span>
@@ -2269,17 +2896,56 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td>
+                                                {serverKey.data.value.Pos?.type === "list" && serverKey.data.value.Pos.value.type === "float" ?
+                                                    `${(serverKey.data.value.Pos.value.value as number[])
+                                                        .map((v: number): string => toFixed2(v, 3))
+                                                        .join(", ")} overworld`
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData" || serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td>
+                                                {serverKey.data.value.Pos?.type === "list" && serverKey.data.value.Pos.value.type === "float" ?
+                                                    <>
+                                                        {`${(serverKey.data.value.Pos.value.value as number[])
+                                                            .map((v: number): string => toFixed2(v, 3))
+                                                            .join(", ")} `}
+                                                        {serverKey.data.value.Dimension?.type === "int" ?
+                                                            String(
+                                                                (data.tab.cachedDBKeys?.MCChinaDevDimension.length ?
+                                                                    dimensionsMCCE[serverKey.data.value.Dimension.value]
+                                                                :   undefined) ??
+                                                                    dimensions[serverKey.data.value.Dimension.value] ??
+                                                                    serverKey.data.value.Dimension.value
+                                                            )
+                                                        :   <span style="color: red;">Unknown Dimension</span>}
+                                                    </>
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
                                             {serverKey.data.parsed.value.Pos?.type === "list" && serverKey.data.parsed.value.Pos.value.type === "float" ?
-                                                `${(serverKey.data.parsed.value.Pos.value.value as number[])
-                                                    .map((v: number): string => v.toFixed(3))
-                                                    .join(", ")} ${
-                                                    serverKey.data.parsed.value.DimensionId?.type === "int" ?
-                                                        (dimensions[serverKey.data.parsed.value.DimensionId.value] ??
-                                                        serverKey.data.parsed.value.DimensionId.value)
-                                                    :   "Unknown Dimension"
-                                                }`
+                                                <>
+                                                    {`${(serverKey.data.parsed.value.Pos.value.value as number[])
+                                                        .map((v: number): string => toFixed2(v, 3))
+                                                        .join(", ")} `}
+                                                    {serverKey.data.parsed.value.DimensionId?.type === "int" ?
+                                                        String(
+                                                            (data.tab.cachedDBKeys?.MCChinaDevDimension.length ?
+                                                                dimensionsMCCE[serverKey.data.parsed.value.DimensionId.value]
+                                                            :   undefined) ??
+                                                                dimensions[serverKey.data.parsed.value.DimensionId.value] ??
+                                                                serverKey.data.parsed.value.DimensionId.value
+                                                        )
+                                                    :   <span style="color: red;">Unknown Dimension</span>}
+                                                </>
                                             :   <span style="color: red;">null</span>}
                                         </td>
                                     );
@@ -2298,11 +2964,31 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td>
+                                                {serverKey.data.value.Pos?.type === "list" && serverKey.data.value.Pos.value.type === "float" ?
+                                                    `${(serverKey.data.value.Pos.value.value as number[]).map((v: number): string => toFixed2(v, 0)).join(",")} 0`
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData" || serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td>
+                                                {serverKey.data.value.Pos?.type === "list" && serverKey.data.value.Pos.value.type === "float" ?
+                                                    `${(serverKey.data.value.Pos.value.value as number[]).map((v: number): string => toFixed2(v, 0)).join(",")} ${
+                                                        serverKey.data.value.Dimension?.type === "int" ? serverKey.data.value.Dimension.value : "?"
+                                                    }`
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
                                             {serverKey.data.parsed.value.Pos?.type === "list" && serverKey.data.parsed.value.Pos.value.type === "float" ?
                                                 `${(serverKey.data.parsed.value.Pos.value.value as number[])
-                                                    .map((v: number): string => v.toFixed(0))
+                                                    .map((v: number): string => toFixed2(v, 0))
                                                     .join(",")} ${
                                                     serverKey.data.parsed.value.DimensionId?.type === "int" ?
                                                         serverKey.data.parsed.value.DimensionId.value
@@ -2326,10 +3012,30 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                {serverKey.data.value.Rotation?.type === "list" && serverKey.data.value.Rotation.value.type === "float" ?
+                                                    (serverKey.data.value.Rotation.value.value as number[])
+                                                        .map((v: number): string => JSONB.stringify(v))
+                                                        .join(", ")
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
-                                            {serverKey.data.parsed.value.Rotation?.type === "list" ?
-                                                serverKey.data.parsed.value.Rotation.value.value.join(", ")
+                                            {(
+                                                serverKey.data.parsed.value.Rotation?.type === "list" &&
+                                                serverKey.data.parsed.value.Rotation.value.type === "float"
+                                            ) ?
+                                                (serverKey.data.parsed.value.Rotation.value.value as number[])
+                                                    .map((v: number): string => JSONB.stringify(v))
+                                                    .join(", ")
                                             :   <span style="color: red;">null</span>}
                                         </td>
                                     );
@@ -2348,19 +3054,78 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData" || serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td>
+                                                {(
+                                                    serverKey.data.value.SpawnX?.type === "int" ||
+                                                    serverKey.data.value.SpawnY?.type === "int" ||
+                                                    serverKey.data.value.SpawnZ?.type === "int"
+                                                ) ?
+                                                    (
+                                                        serverKey.data.value.SpawnX?.type === "int" &&
+                                                        serverKey.data.value.SpawnX.value === 0 &&
+                                                        serverKey.data.value.SpawnY?.type === "int" &&
+                                                        serverKey.data.value.SpawnY.value === -1 &&
+                                                        serverKey.data.value.SpawnZ?.type === "int" &&
+                                                        serverKey.data.value.SpawnZ.value === 0
+                                                    ) ?
+                                                        "Not Set"
+                                                    :   `${serverKey.data.value.SpawnY?.type === "int" ? serverKey.data.value.SpawnY?.value : "!!"}, ${serverKey.data.value.SpawnY?.type === "int" ? serverKey.data.value.SpawnY?.value : "!!"}, ${
+                                                            serverKey.data.value.SpawnZ?.type === "int" ? serverKey.data.value.SpawnZ?.value : "!!"
+                                                        } overworld`
+
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
-                                            {serverKey.data.parsed.value.SpawnX?.type === "int" ?
-                                                serverKey.data.parsed.value.SpawnX?.value === -2147483648 ?
+                                            {(
+                                                serverKey.data.parsed.value.SpawnX?.type === "int" ||
+                                                serverKey.data.parsed.value.SpawnY?.type === "int" ||
+                                                serverKey.data.parsed.value.SpawnZ?.type === "int"
+                                            ) ?
+                                                (
+                                                    [
+                                                        serverKey.data.parsed.value.SpawnX,
+                                                        serverKey.data.parsed.value.SpawnY,
+                                                        serverKey.data.parsed.value.SpawnZ,
+                                                    ].every(
+                                                        (v: NBT.Tags[NBT.TagType] | undefined): v is { type: "int"; value: -2147483648 } | undefined =>
+                                                            !v || (v.type === "int" && v.value === -2147483648)
+                                                    ) ||
+                                                    (serverKey.data.parsed.value.SpawnX?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnX.value === 0 &&
+                                                        serverKey.data.parsed.value.SpawnY?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnY.value === -1 &&
+                                                        serverKey.data.parsed.value.SpawnZ?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnZ.value === 0)
+                                                ) ?
                                                     "Not Set"
-                                                :   `${serverKey.data.parsed.value.SpawnX.value}, ${serverKey.data.parsed.value.SpawnY?.value}, ${
-                                                        serverKey.data.parsed.value.SpawnZ?.value
-                                                    } ${
-                                                        serverKey.data.parsed.value.SpawnDimension?.type === "int" ?
-                                                            (dimensions[serverKey.data.parsed.value.SpawnDimension.value] ??
+                                                :   <>
+                                                        {`${serverKey.data.parsed.value.SpawnX?.type === "int" ? serverKey.data.parsed.value.SpawnX?.value : "!!"}, ${serverKey.data.parsed.value.SpawnY?.type === "int" ? serverKey.data.parsed.value.SpawnY?.value : "!!"}, ${
+                                                            serverKey.data.parsed.value.SpawnZ?.type === "int" ?
+                                                                serverKey.data.parsed.value.SpawnZ?.value
+                                                            :   "!!"
+                                                        } `}
+                                                        {serverKey.data.parsed.value.SpawnDimension?.type === "int" ?
+                                                            ((data.tab.cachedDBKeys?.MCChinaDevDimension.length ?
+                                                                dimensionsMCCE[serverKey.data.parsed.value.SpawnDimension.value]
+                                                            :   undefined) ??
+                                                            dimensions[serverKey.data.parsed.value.SpawnDimension.value] ??
                                                             serverKey.data.parsed.value.SpawnDimension.value)
-                                                        :   "Unknown Dimension"
-                                                    }`
+                                                        : serverKey.data.parsed.value.SpawnDimension ?
+                                                            <span style="color: red;">Unknown Dimension</span>
+                                                        :   "overworld"}
+                                                    </>
 
                                             :   <span style="color: red;">null</span>}
                                         </td>
@@ -2380,17 +3145,81 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (serverKey.type === "PlayerDatKeyData") {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (serverKey.type === "LANPlayerDatKeyData" || serverKey.type === "LevelDatPlayerKeyData") {
+                                        return (
+                                            <td>
+                                                {(
+                                                    serverKey.data.value.SpawnX?.type === "int" ||
+                                                    serverKey.data.value.SpawnY?.type === "int" ||
+                                                    serverKey.data.value.SpawnZ?.type === "int"
+                                                ) ?
+                                                    (
+                                                        serverKey.data.value.SpawnX?.type === "int" &&
+                                                        serverKey.data.value.SpawnX.value === 0 &&
+                                                        serverKey.data.value.SpawnY?.type === "int" &&
+                                                        serverKey.data.value.SpawnY.value === -1 &&
+                                                        serverKey.data.value.SpawnZ?.type === "int" &&
+                                                        serverKey.data.value.SpawnZ.value === 0
+                                                    ) ?
+                                                        "Not Set"
+                                                    :   `${serverKey.data.value.SpawnX?.type === "int" ? serverKey.data.value.SpawnX.value.toString() : "!!"},${
+                                                            serverKey.data.value.SpawnY?.type === "int" ? serverKey.data.value.SpawnY.value.toString() : "!!"
+                                                        },${
+                                                            serverKey.data.value.SpawnZ?.type === "int" ? serverKey.data.value.SpawnZ.value.toString() : "!!"
+                                                        } overworld`
+
+                                                :   <span style="color: red;">null</span>}
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
-                                            {serverKey.data.parsed.value.SpawnX?.type === "int" ?
-                                                serverKey.data.parsed.value.SpawnX?.value === -2147483648 ?
+                                            {(
+                                                serverKey.data.parsed.value.SpawnX?.type === "int" ||
+                                                serverKey.data.parsed.value.SpawnY?.type === "int" ||
+                                                serverKey.data.parsed.value.SpawnZ?.type === "int"
+                                            ) ?
+                                                (
+                                                    [
+                                                        serverKey.data.parsed.value.SpawnX,
+                                                        serverKey.data.parsed.value.SpawnY,
+                                                        serverKey.data.parsed.value.SpawnZ,
+                                                    ].every(
+                                                        (v: NBT.Tags[NBT.TagType] | undefined): v is { type: "int"; value: -2147483648 } | undefined =>
+                                                            !v || (v.type === "int" && v.value === -2147483648)
+                                                    ) ||
+                                                    (serverKey.data.parsed.value.SpawnX?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnX.value === 0 &&
+                                                        serverKey.data.parsed.value.SpawnY?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnY.value === -1 &&
+                                                        serverKey.data.parsed.value.SpawnZ?.type === "int" &&
+                                                        serverKey.data.parsed.value.SpawnZ.value === 0)
+                                                ) ?
                                                     "Not Set"
-                                                :   `${serverKey.data.parsed.value.SpawnX.value.toFixed(0)},${(
-                                                        serverKey.data.parsed.value.SpawnY?.value as number
-                                                    ).toFixed(0)},${(serverKey.data.parsed.value.SpawnZ?.value as number).toFixed(0)} ${
+                                                :   `${
+                                                        serverKey.data.parsed.value.SpawnX?.type === "int" ?
+                                                            serverKey.data.parsed.value.SpawnX.value.toString()
+                                                        :   "!!"
+                                                    },${
+                                                        serverKey.data.parsed.value.SpawnY?.type === "int" ?
+                                                            serverKey.data.parsed.value.SpawnY.value.toString()
+                                                        :   "!!"
+                                                    },${
+                                                        serverKey.data.parsed.value.SpawnZ?.type === "int" ?
+                                                            serverKey.data.parsed.value.SpawnZ.value.toString()
+                                                        :   "!!"
+                                                    } ${
                                                         serverKey.data.parsed.value.SpawnDimension?.type === "int" ?
                                                             serverKey.data.parsed.value.SpawnDimension.value
-                                                        :   "?"
+                                                        : serverKey.data.parsed.value.SpawnDimension ? "?"
+                                                        : "overworld"
                                                     }`
 
                                             :   <span style="color: red;">null</span>}
@@ -2408,6 +3237,17 @@ async function getPlayersTabContentsRows(data: {
                                         return (
                                             <td>
                                                 <span style="color: red;">N/A</span>
+                                            </td>
+                                        );
+                                    }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
                                             </td>
                                         );
                                     }
@@ -2434,11 +3274,24 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
                                     return (
                                         <td>
                                             {serverKey.data.parsed.value.PlayerLevel?.type === "int" ?
                                                 serverKey.data.parsed.value.PlayerLevel.value +
-                                                (serverKey.data.parsed.value.PlayerLevelProgress?.value.toString().slice(1, 5) ?? "")
+                                                (serverKey.data.parsed.value.PlayerLevelProgress?.type === "float" ?
+                                                    JSONB.stringify(serverKey.data.parsed.value.PlayerLevelProgress.value).slice(1, 5)
+                                                :   "")
                                             :   <span style="color: red;">null</span>}
                                         </td>
                                     );
@@ -2457,7 +3310,24 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
-                                    return <td>{serverKey.data.parsed.value.playerPermissionsLevel?.value ?? <span style="color: red;">null</span>}</td>;
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
+                                    return (
+                                        <td>
+                                            {serverKey.data.parsed.value.playerPermissionsLevel?.value ??
+                                                (serverKey.data.parsed.value.abilities?.value as NBT.Compound["value"] | undefined)?.permissionsLevel
+                                                    ?.value ?? <span style="color: red;">null</span>}
+                                        </td>
+                                    );
                                 case "raw_permissionsLevel":
                                     if (serverKey.data === undefined) {
                                         return (
@@ -2473,12 +3343,31 @@ async function getPlayersTabContentsRows(data: {
                                             </td>
                                         );
                                     }
+                                    if (
+                                        serverKey.type === "PlayerDatKeyData" ||
+                                        serverKey.type === "LANPlayerDatKeyData" ||
+                                        serverKey.type === "LevelDatPlayerKeyData"
+                                    ) {
+                                        return (
+                                            <td>
+                                                <span style="color: red;">null</span>
+                                            </td>
+                                        );
+                                    }
                                     return <td>{serverKey.data.parsed.value.permissionsLevel?.value ?? <span style="color: red;">null</span>}</td>;
+                                default:
+                                    return (
+                                        <td>
+                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                        </td>
+                                    );
                             }
                         })}
                     </tr>
                 );
             });
         }
+        // TODO: Maybe add an error message here?
+        // no default
     }
 }

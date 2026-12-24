@@ -1,6 +1,6 @@
 import type { JSX, RefObject, TargetedMouseEvent } from "preact";
 import _React, { render, useEffect, useRef, useState } from "preact/compat";
-import type { DBEntryContentType } from "mcbe-leveldb";
+import type { MCEntryContentType } from "mcbe-leveldb";
 import HexEditor from "@jixun/react-hex-editor-react-16";
 import oneDarkPro from "@jixun/react-hex-editor-react-16/themes/oneDarkPro";
 import "./binaryHexEditor.css";
@@ -10,6 +10,8 @@ import type { EditorWidgetOverlayBarWidgetRegistry } from "./EditorWidgetOverlay
 import { dialog } from "@electron/remote";
 import type { MessageBoxReturnValue } from "electron";
 import { LoadingScreenContents } from "../app";
+import { EditorRenderFailureNotice } from "./failureNotices";
+import { stringifyError } from "../../src/utils/miscUtils";
 
 /**
  * The data storage object for the {@link BinaryHexEditor}.
@@ -21,8 +23,6 @@ export type HexEditorDataStorageObject = {
     hexEditor: {
         /**
          * The scroll position of the hex editor.
-         *
-         * @todo Not implemented yet.
          */
         scrollTop?: number;
     };
@@ -49,7 +49,7 @@ export interface HexEditorProps {
      */
     tab?: TabManagerSubTab | undefined;
     dataStorageObject: HexEditorDataStorageObject;
-    contentType?: DBEntryContentType;
+    contentType?: MCEntryContentType;
     /**
      * A callback function that is called when a value is changed in the hex editor.
      *
@@ -106,11 +106,12 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                         event.currentTarget.disabled = true;
                         try {
                             await props.tab.loadData(true);
+                            if (!props.tab.isValid || props.tab.rawMode) return;
                             props.tab.rawMode = true;
                             if (props.tab.parentTab.selectedTab !== props.tab) return;
                             props.tab.parentTab.emit("reloadCurrentSubTab");
                         } finally {
-                            event.currentTarget.disabled = false;
+                            if (event.currentTarget) event.currentTarget.disabled = false;
                         }
                     }}
                     disabled={!props.tab}
@@ -157,6 +158,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                                 defaultId: 0,
                                                 cancelId: 3,
                                             });
+                                            if (!props.tab.isValid || !props.tab?.isModified()) return;
                                             switch (result.response) {
                                                 case 0:
                                                     props.dataStorageObject.data = convertEditorValueToData(data, "binary");
@@ -172,6 +174,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                                     await props.tab.loadData(true);
                                                     break;
                                                 case 3:
+                                                default:
                                                     return;
                                             }
                                         } else {
@@ -185,6 +188,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                                 defaultId: 0,
                                                 cancelId: 2,
                                             });
+                                            if (!props.tab.isValid || !props.tab?.isModified()) return;
                                             switch (result.response) {
                                                 case 0:
                                                     await props.tab.save();
@@ -195,6 +199,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                                     await props.tab.loadData(true);
                                                     break;
                                                 case 2:
+                                                default:
                                                     return;
                                             }
                                         }
@@ -209,23 +214,29 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                             defaultId: 0,
                                             cancelId: 2,
                                         });
+                                        if (!props.tab.isValid) return;
                                         switch (result.response) {
-                                            case 0:
+                                            case 0: {
                                                 props.tab.hasUnsavedChanges = true;
-                                                props.dataStorageObject.data = await convertEditorValueToData(data, "binary");
+                                                const newData = await convertEditorValueToData(data, "binary");
+                                                if (!props.tab.isValid || !props.tab?.isModified()) return;
+                                                props.dataStorageObject.data = newData;
                                                 props.dataStorageObject.dataType = "binary";
                                                 await props.tab.save();
                                                 break;
+                                            }
                                             case 1:
                                                 props.tab.hasUnsavedChanges = false;
                                                 await props.tab.loadData(true);
                                                 break;
                                             case 2:
+                                            default:
                                                 return;
                                         }
                                     } else {
                                         await props.tab.loadData(true);
                                     }
+                                    if (!props.tab.isValid || props.tab.rawMode) return;
                                     props.tab.rawMode = true;
                                     if (props.tab.parentTab.selectedTab !== props.tab) return;
                                     props.tab.parentTab.emit("reloadCurrentSubTab");
@@ -260,6 +271,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                             defaultId: 0,
                                             cancelId: 2,
                                         });
+                                        if (!props.tab.isValid || !props.tab?.isModified()) return;
                                         switch (result.response) {
                                             case 0:
                                                 await props.tab.save();
@@ -270,6 +282,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                                                 delete props.tab.currentState.options.dataStorageObject;
                                                 break;
                                             case 2:
+                                            default:
                                                 return;
                                         }
                                     } else {
@@ -329,7 +342,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                 lastChangeTime = Date.now();
                 saveNewValue: try {
                     try {
-                        var value = await convertEditorValueToData(newValue);
+                        var value: unknown = await convertEditorValueToData(newValue);
                     } catch (e) {
                         console.error(e);
                         hasUnparseableChanges = true;
@@ -351,10 +364,11 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
             lastChangeStartTime = currentChangeTime;
             lastChangeTime = currentChangeTime;
             const delayUntilParsePromise: PromiseWithResolvers<void> = Promise.withResolvers();
+            void waitForParseToCompleteBeforeNextChangeHandle;
             waitForParseToCompleteBeforeNextChangeHandle = delayUntilParsePromise.promise;
             saveNewValue: try {
                 try {
-                    var value = await convertEditorValueToData(newValue);
+                    var value: unknown = await convertEditorValueToData(newValue);
                 } catch (e) {
                     console.error(e);
                     hasUnparseableChanges = true;
@@ -368,6 +382,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
             } catch (e) {
                 console.error(e);
             } finally {
+                void waitForParseToCompleteBeforeNextChangeHandle;
                 waitForParseToCompleteBeforeNextChangeHandle = null;
                 delayUntilParsePromise.resolve();
             }
@@ -378,6 +393,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
         return (supportedSyncEditorValueDataTypes as DataStorageObject["dataType"][]).includes(dataType);
     }
     function convertDataToEditorValueSync(): number[] | undefined {
+        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
         switch (props.dataStorageObject.dataType) {
             case "binary":
                 return Array.from(props.dataStorageObject.data);
@@ -389,6 +405,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
         if (isSupportedSyncEditorValueDataType(props.dataStorageObject.dataType)) {
             return convertDataToEditorValueSync()!;
         }
+        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
         switch (props.dataStorageObject.dataType) {
             default:
                 if (props.tab) return Array.from(await props.tab.exportRawData());
@@ -407,6 +424,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
         dataType: DataStorageObject["dataType"] = props.dataStorageObject.dataType
     ): Promise<(typeof props.dataStorageObject)["data"]> {
         const value: number[] = editorValue.at(-1) === null ? (editorValue.slice(0, -1) as number[]) : (editorValue as number[]);
+        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
         switch (dataType) {
             case "binary":
                 return Buffer.from(value) satisfies Extract<DataStorageObject, { dataType: typeof dataType }>["data"];
@@ -414,11 +432,12 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                 if (props.tab) {
                     const data = await props.tab.parseRawData(Buffer.from(value), props.dataStorageObject.sourceType);
                     // TODO: Maybe add conversion when the requested type does not match, or make a new method on the TabManagerSubTab class for parsing raw data from a format type to a specific data type, or add that into the existing parseRawData method as an optional third parameter.
-                    if (dataType !== data.dataType)
+                    if (dataType !== data.dataType) {
                         throw new TypeError(
                             `The binary data failed to convert to the requested data type "${dataType}", it converted to "${data.dataType}" instead.`
                         );
-                    return data.data as Extract<DataStorageObject, { dataType: typeof dataType }>["data"];
+                    }
+                    return data.data; // as Extract<DataStorageObject, { dataType: typeof dataType }>["data"]
                 }
                 throw new TypeError(`The data type "${dataType}" is not yet supported in the hex editor when props.tab is not provided.`);
         }
@@ -444,15 +463,39 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
             editorErrorMessageDisplayBoxRef.current.textContent = String(error);
         } else {
             if (editorErrorMessageDisplayBoxRef.current) editorErrorMessageDisplayBoxRef.current.textContent = "";
-            editorConainterRef.current.style.setProperty("--hex-editor-error-message", JSON.stringify(error));
+            editorConainterRef.current.style.setProperty("--hex-editor-error-message", stringifyError(error));
         }
     }
     const editorParams = new URLSearchParams({ contentType: props.contentType ?? "Unknown" });
-    const data: [...number[], null] | ([] & (number | null)[]) = _React.useMemo(
-        (): [...number[], null] | [] =>
-            isSupportedSyncEditorValueDataType(props.dataStorageObject.dataType) ? [...convertDataToEditorValueSync()!, null] : [],
-        []
-    );
+    void editorParams; // TEMP
+    let initialDataConversionFailed: boolean = false;
+    let initialDataConversionFailure: unknown;
+    const data: [...number[], null] | ([] & (number | null)[]) = _React.useMemo((): [...number[], null] | [] => {
+        try {
+            return isSupportedSyncEditorValueDataType(props.dataStorageObject.dataType) ? [...convertDataToEditorValueSync()!, null] : [];
+        } catch (e) {
+            reportError(e);
+            initialDataConversionFailed = true;
+            initialDataConversionFailure = e;
+            return [];
+        }
+    }, []);
+    if (initialDataConversionFailed) {
+        return (
+            <div class="hexEditorContainer" ref={editorConainterRef}>
+                <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: center;">
+                    <Notice
+                        title="Hex Editor Data Conversion Error"
+                        subtitle={null}
+                        detail="An error occurred while converting the data to binary."
+                        image="generic_error"
+                        style={{ height: "auto" }}
+                    />
+                    <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(initialDataConversionFailure)}</div>
+                </div>
+            </div>
+        );
+    }
     const rerenderEditorRef: RefObject<() => void> = useRef((): void => {});
     // If `data` is large, you probably want it to be mutable rather than cloning it over and over.
     // `nonce` can be used to update the editor when `data` is reference that does not change.
@@ -477,7 +520,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                     else if (event.key === "Delete") hexEditorDeleteKeyDown = false;
                 }
             }
-            hexEditorBodyElement.addEventListener("scroll", scrollHandler);
+            hexEditorBodyElement.addEventListener("scroll", scrollHandler, { passive: true });
             window.addEventListener("keydown", keyHandler, { capture: true });
             window.addEventListener("keyup", keyHandler, { capture: true });
             return (): void => {
@@ -498,7 +541,7 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
                 if (hexEditorBackspaceKeyDown) cursorShift = 0;
                 else if (hexEditorDeleteKeyDown) cursorShift = 0;
                 if (data.at(-1) !== null) data.push(null);
-                handleEditorValueChanged(data);
+                void handleEditorValueChanged(data);
                 setNonce((v: number): number => v + 1);
                 requestAnimationFrame(function fixHexEditorCursorPosition(): void {
                     if (!editorRef.current) return;
@@ -507,12 +550,13 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
             },
             [data]
         );
-        rerenderRef.current = (): void => setNonce((v: number): number => v + 1);
+        rerenderRef.current = (): void => void setNonce((v: number): number => v + 1);
         return (
             <HexEditor
                 columns={0x10}
                 data={
                     // HACK: The data has a null value at the end as a workaround to allow the user to add more bytes, otherwise the editor clamps the index that the value was added at, causing the value to replace the last value instead of adding a new value.
+                    // TODO: Fix the above issue by forking the module, and then switch this to use a Uint8Array so very large data is still supported.
                     data as number[]
                 }
                 nonce={nonce}
@@ -527,28 +571,59 @@ export default function BinaryHexEditor(props: HexEditorProps): JSX.SpecificElem
         );
     }
     if (!isSupportedSyncEditorValueDataType(props.dataStorageObject.dataType) && !data.length) {
-        useEffect((): void => {
-            if (!editorConainterRef.current) return;
-            if (data.length) return;
-            convertDataToEditorValue().then((editorValue: number[]): void => {
-                if (data.length) return;
-                data.push(...editorValue, null);
-                if (!editorConainterRef.current) return;
-                // setNonce((v: number): number => v + 1);
-                render(null, editorConainterRef.current);
-                render(
-                    <>
-                        <HexEditorInternal rerenderRef={rerenderEditorRef} />
-                        <div class="hexEditorErrorMessageDisplayBox" ref={editorErrorMessageDisplayBoxRef}></div>
-                    </>,
-                    editorConainterRef.current
-                );
-            });
+        useEffect((): (() => void) | undefined => {
+            if (editorConainterRef.current && !data.length) {
+                void convertDataToEditorValue()
+                    .then((editorValue: number[]): void => {
+                        if (data.length) return;
+                        // data.push(...editorValue, null);
+                        // eslint-disable-next-line @typescript-eslint/prefer-for-of -- This is for performance reasons, since this is like this in order to be able to handle extremely large arrays.
+                        for (let i = 0; i < editorValue.length; i++) {
+                            data.push(editorValue[i]!);
+                        }
+                        data.push(null);
+                        if (!editorConainterRef.current) return;
+                        // setNonce((v: number): number => v + 1);
+                        render(null, editorConainterRef.current);
+                        try {
+                            render(
+                                <>
+                                    <HexEditorInternal rerenderRef={rerenderEditorRef} />
+                                    <div class="hexEditorErrorMessageDisplayBox" ref={editorErrorMessageDisplayBoxRef}></div>
+                                </>,
+                                editorConainterRef.current
+                            );
+                        } catch (e) {
+                            reportError(e);
+                            render(<EditorRenderFailureNotice reason={e} viewMode="raw" />, editorConainterRef.current);
+                        }
+                    })
+                    .catch((e: unknown): void => {
+                        reportError(e);
+                        if (!editorConainterRef.current) return;
+                        render(
+                            <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: center;">
+                                <Notice
+                                    title="Hex Editor Data Conversion Error"
+                                    subtitle={null}
+                                    detail="An error occurred while converting the data to binary."
+                                    image="generic_error"
+                                    style={{ height: "auto" }}
+                                />
+                                <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(e)}</div>
+                            </div>,
+                            editorConainterRef.current
+                        );
+                    });
+            }
+            return (): void => {
+                if (editorConainterRef.current) render(null, editorConainterRef.current);
+            };
         });
         return (
             <div class="hexEditorContainer" ref={editorConainterRef}>
                 <div style="width: 100%; height: 100%; display: flex; flex-direction: column;">
-                    <div style="flex: 1; overflow: auto;">
+                    <div style="flex: 1; overflow: auto; display: flex; flex-direction: column;">
                         <LoadingScreenContents message="Converting to binary..." />
                     </div>
                 </div>

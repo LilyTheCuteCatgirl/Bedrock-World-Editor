@@ -16,14 +16,14 @@ jobs:
                 # os: [ubuntu-latest, macos-latest, windows-latest]
                 # arch: [x64, ia32]
                 include:
-                    - os: ubuntu-latest
+                    - os: ubuntu-24.04
                       arch: x64
                     # TODO: Try this again, and try to fix it.
-                    # - os: ubuntu-latest # BUG: This one doesn't work.
+                    # - os: ubuntu-24.04 # BUG: This one doesn't work.
                     #   arch: ia32
-                    - os: ubuntu-latest
+                    - os: ubuntu-24.04
                       arch: arm64
-                    - os: ubuntu-latest
+                    - os: ubuntu-24.04
                       arch: armv7l
                     - os: macos-latest
                       arch: x64
@@ -39,7 +39,7 @@ jobs:
                       arch: ia32
                       node-version: 22.x
                     # REVIEW: Maybe I should add this back, since it running x64 on arm64 may cause performance issues.
-                    # - os: windows-11-arm # UNDONE: Disabled because Windows arm64 can run x64 apps.
+                    # - os: windows-11-arm # BUG: This one doesn't work (though this is fine because Windows arm64 can run x64 apps).
                     #   arch: arm64
                     # TODO: Try this again, and try to fix it.
                     # - os: windows-latest # BUG: This one doesn't work.
@@ -91,6 +91,7 @@ jobs:
                   LEVELDB_ZLIB_ARCH_OVERRIDE: ${{ matrix.arch }}
                   APPLE_ID: ${{ secrets.APPLE_ID }}
                   APPLE_ID_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_APP_SPECIFIC_PASSWORD }}
+                  APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
                   APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
               run: npm run publish -- --arch="${{ matrix.arch }}"
 
@@ -103,7 +104,7 @@ jobs:
               run: npm run publish -- --arch="${{ matrix.arch }}" --dry-run
 
             - name: Create directory of artifacts for SignPath signing
-              if: matrix.os == 'windows-latest'
+              if: matrix.os == 'windows-latest' && vars.SIGNPATH_SIGNING_ENABLED == 'true'
               shell: pwsh
               run: |
                   New-Item -ItemType Directory -Force artifacts-to-sign-${{matrix.arch}}
@@ -113,7 +114,7 @@ jobs:
                   Copy-Item "out/make/zip/win32/${{matrix.arch}}/*.zip" artifacts-to-sign-${{matrix.arch}}
 
             - name: Upload unsigned Windows artifacts for signing
-              if: matrix.os == 'windows-latest'
+              if: matrix.os == 'windows-latest' && vars.SIGNPATH_SIGNING_ENABLED == 'true'
               id: upload-for-signing
               uses: actions/upload-artifact@v4
               with:
@@ -121,7 +122,7 @@ jobs:
                   path: artifacts-to-sign-${{matrix.arch}}
 
             - name: Submit signing request
-              if: matrix.os == 'windows-latest'
+              if: matrix.os == 'windows-latest' && vars.SIGNPATH_SIGNING_ENABLED == 'true'
               id: sign
               uses: signpath/github-action-submit-signing-request@v2
               with:
@@ -136,11 +137,11 @@ jobs:
                   wait-for-completion-timeout-in-seconds: 3600
 
             - name: Debug signed dir (Windows)
-              if: always() && matrix.os == 'windows-latest'
+              if: always() && matrix.os == 'windows-latest' && vars.SIGNPATH_SIGNING_ENABLED == 'true'
               run: dir -r signed
 
             - name: Extract signed ZIP and replace unsigned artifacts
-              if: matrix.os == 'windows-latest'
+              if: matrix.os == 'windows-latest' && vars.SIGNPATH_SIGNING_ENABLED == 'true'
               shell: pwsh
               run: |
                   $extractDir = "signed"

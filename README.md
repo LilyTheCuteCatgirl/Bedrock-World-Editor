@@ -1,10 +1,20 @@
 # 8Crafter's Bedrock World Editor
 
+> [!IMPORTANT]
+> Due to an Apple Developer account transfer, on macOS the built-in auto-updater in versions of the app prior to v1.0.0-beta.42 has stopped working and you will need to download v1.0.0-beta.44 or later manually from GitHub for automatic updates to work again.
+
 An NBT and LevelDB editor for Minecraft Bedrock Edition.
+
+Not sure which release file to download? Use the [Quick Downloads selector](https://wiki.8crafter.com/bwe/general/downloading#quick-downloads) on the wiki to automatically match your operating system and architecture.
 
 This app is still in beta, so please report any issues you find [here](https://github.com/8Crafter-Studios/Bedrock-World-Editor/issues).
 
-For support you can [email 8Crafter](mailto:8crafteryt@gmail.com) or ask for help on the [8Crafter Studios](https://discord.8crafter.com) discord server.
+For support you can [email 8Crafter](mailto:8crafteryt@gmail.com) or ask for help on one of the Discord servers listed below.
+
+There are two places on Discord to discuss the app or ask for help:
+
+-   The [8Crafter Studios](https://discord.8crafter.com) discord server.
+-   The [Bedrock OSS](https://discord.gg/jJfC7QzSgj) discord server in the [bedrock-world-editor](https://discord.com/channels/494194063730278411/1575558334055055471) channel.
 
 The privacy policy and code signing policy can be found [here](https://wiki.8crafter.com/bwe/general/general-information#privacy-policy).
 
@@ -16,13 +26,13 @@ This app supports Windows, Linux, and macOS (Darwin). iOS and Android support is
 
 Even though iOS is not supported yet, you can still edit worlds from your iPhone/iPad without needing to transfer them to your computer. You can edit your iPhone/iPad's worlds directly from the app on your computer, and if your computer runs macOS, you don't even need a cable, you can edit them over Wi-Fi. This does not require jailbreaking either, you can do it on any iPhone/iPad. More information can be found [here](https://wiki.8crafter.com/bwe/advanced/editing-ios-worlds).
 
+<!-- TODO: Test Pocket Edition v0.1.0 Demo. -->
+
+The app fully supports every version of Bedrock Edition, Pocket Edition, Education Edition, and China Edition all the way back to the very first Pocket Edition version (Pocket Edition v0.1.0 Alpha).
+
+More information on the app can be found on the [wiki](https://wiki.8crafter.com/bwe/).
+
 [Changelog](https://github.com/8Crafter-Studios/Bedrock-World-Editor/blob/main/Changelog.md)
-
-## Important
-
-Here are some important bugs to note:
-
--   The Node editor currently only allows renaming, editing, and deleting tags, but not adding them (the buttons in the top right for it do not do anything yet). You can use the Prismarine-NBT or SNBT editors instead to avoid this issue.
 
 ## Supported Add-Ons for Detecting Player Names
 
@@ -37,6 +47,10 @@ If you have an add-on that saves players' names, and you want it to be supported
 <!-- ## Add-Ons With Integrations
 
 This is a list of add-ons that the Bedrock World Editor has integrations with.-->
+
+## Video
+
+[![Bedrock World Editor showcase video](https://img.youtube.com/vi/c3x2mJeebRM/0.jpg)](https://www.youtube.com/watch?v=c3x2mJeebRM)
 
 ## Building Locally
 

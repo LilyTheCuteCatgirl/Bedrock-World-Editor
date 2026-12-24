@@ -1,25 +1,16 @@
 import type { JSX, RefObject, TargetedMouseEvent } from "preact";
 import _React, { render, useEffect, useRef, useState } from "preact/compat";
-import TreeEditor from "../components/TreeEditor";
 import {
-    DBEntryContentTypes,
     dimensions,
     entryContentTypeToFormatMap,
-    gameModes,
     getKeyDisplayName,
-    getKeysOfType,
     NBTSchemas,
     prettyPrintSNBT,
     prismarineToSNBT,
     toLong,
-    type DBEntryContentType,
-    type Vector3,
+    type EntryContentTypeFormatData,
 } from "mcbe-leveldb";
 import NBT from "prismarine-nbt";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { testForObjectExtension } from "../../src/utils/miscUtils";
-import { ControlledMenu, MenuItem } from "@szhsin/react-menu";
 import { LoadingScreenContents } from "../app";
 import SearchString from "search-string";
 import { PageNavigation } from "../components/PageNavigation";
@@ -27,9 +18,15 @@ import type { SearchSyntaxHelpInfo } from "../components/SearchSyntaxHelpMenu";
 import SearchSyntaxHelpMenu from "../components/SearchSyntaxHelpMenu";
 import { viewFilesTabSearchSyntax } from "./viewFiles";
 import Notice from "../components/Notice";
+import { createObservable, stringifyError, type Observable } from "../../src/utils/miscUtils";
+import { ControlledMenu, MenuItem, SubMenu, type ClickEvent as ContextMenu_ClickEvent } from "@szhsin/react-menu";
+import { clipboard, dialog } from "@electron/remote";
 
-// TODO: Implement Async Mode for this tab.
+// TODO (Important): Add the updated error screens and checks (and LevelDB open failure/corruption check) that tabs like the Players tab have.
 
+/**
+ * Props for the {@link TickingAreasTab} component.
+ */
 export interface TickingAreasTabProps {
     tab: TabManagerTab;
 }
@@ -144,6 +141,14 @@ const tickingAreasTabSearchSyntax: SearchSyntaxHelpInfo = {
     },
 };
 
+/**
+ * The ticking areas tab.
+ *
+ * This tab is used to manage ticking areas from commands and entities with the `minecraft:tick_world` component.
+ *
+ * @param props The props for the component.
+ * @returns The JSX element.
+ */
 export default function TickingAreasTab(props: TickingAreasTabProps): JSX.SpecificElement<"div"> {
     if (!props.tab.db) return <div>The tickingAreas sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
     const containerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
@@ -151,27 +156,24 @@ export default function TickingAreasTab(props: TickingAreasTabProps): JSX.Specif
     useEffect((): (() => void) => {
         return (): void => {
             abortController.abort(new DOMException("Tab switched.", "AbortError"));
+            if (containerRef.current) render(null, containerRef.current);
         };
     });
     getTickingAreasTabContents(props.tab, abortController.signal).then(
-        async (element: JSX.Element): Promise<void> => {
+        (element: JSX.Element): void => {
             if (!containerRef.current) return;
             render(null, containerRef.current);
             render(element, containerRef.current);
         },
-        (reason: any): void => {
+        (reason: unknown): void => {
             if (reason instanceof DOMException && reason.name === "AbortError" && reason.message === "Tab switched.") return;
             if (containerRef.current) {
+                // TODO: Replace this with a better error screen.
                 const errorElement: HTMLDivElement = document.createElement("div");
                 errorElement.style.color = "red";
                 errorElement.style.fontFamily = "monospace";
                 errorElement.style.whiteSpace = "pre";
-                errorElement.textContent =
-                    reason instanceof Error ?
-                        reason.stack?.startsWith(reason.toString()) ?
-                            reason.stack
-                        :   reason.toString() + reason.stack
-                    :   reason;
+                errorElement.textContent = stringifyError(reason);
                 render(null, containerRef.current);
                 containerRef.current.replaceChildren("Failed to load data:", errorElement);
             }
@@ -180,7 +182,7 @@ export default function TickingAreasTab(props: TickingAreasTabProps): JSX.Specif
     );
     const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
     if (!props.tab.db.isOpen()) {
-        props.tab.awaitDBOpen!.then(async (): Promise<void> => {
+        void props.tab.awaitDBOpen!.then(async (): Promise<void> => {
             if (loadingScreenMessageContainerRef.current && !props.tab.cachedDBKeys) {
                 const formatter = new Intl.NumberFormat();
                 loadingScreenMessageContainerRef.current.textContent = `Reading LevelDB keys${props.tab.loadedCachedDBKeysProgress !== undefined ? `: ${formatter.format(props.tab.loadedCachedDBKeysProgress)}` : ""}...`;
@@ -212,7 +214,7 @@ export default function TickingAreasTab(props: TickingAreasTabProps): JSX.Specif
                 await sleep(20);
             }
         });
-        props.tab.awaitCachedDBKeys!.then((): void => {
+        void props.tab.awaitCachedDBKeys!.then((): void => {
             if (loadingScreenMessageContainerRef.current) loadingScreenMessageContainerRef.current.textContent = "";
         });
         return (
@@ -234,18 +236,27 @@ export default function TickingAreasTab(props: TickingAreasTabProps): JSX.Specif
 interface KeyData {
     rawKey: Buffer;
     displayKey: string;
-    // UNDONE: Uncomment the `?` and ` | undefined` when async mode is implemented.
-    data /* ? */: {
-        parsed: Pick<NBT.NBT, "name"> & NBTSchemas.NBTSchemaTypes.TickingArea;
-        type: NBT.NBTFormat;
-        metadata: NBT.Metadata;
-    } | null /* | undefined */;
+    data?:
+        | {
+              parsed: Pick<NBT.NBT, "name"> & NBTSchemas.NBTSchemaTypes.TickingArea;
+              type: NBT.NBTFormat;
+              metadata: NBT.Metadata;
+          }
+        | null
+        | undefined;
+}
+
+enum UpdateTablesContentsMode {
+    None = 0,
+    ReloadTablesContents = 1,
+    ReloadKeysAndTablesContents = 2,
+    ReloadAll = 3,
 }
 
 async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSignal): Promise<JSX.Element> {
     if (!tab.db) return <div>The tickingAreas sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
-    if (!tab.db.isOpen() && !(await tab.awaitDBOpen ?? true)) {
-        if (tab.errorDueToEncryptedLevelDB)
+    if (!tab.db.isOpen() && !((await tab.awaitDBOpen) ?? true)) {
+        if (tab.errorDueToEncryptedLevelDB) {
             return (
                 <Notice
                     title="Encrypted LevelDB"
@@ -254,6 +265,19 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                     image="access_denied"
                 />
             );
+        }
+        if (
+            tab.errorOnDBOpen instanceof Error &&
+            tab.errorOnDBOpen.name === "Error" &&
+            (tab.errorOnDBOpen.message.startsWith("Corruption: ") || tab.errorOnDBOpen.message.startsWith("Error: Corruption: "))
+        ) {
+            return (
+                <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
+                    <Notice title="Corrupted LevelDB" subtitle="The LevelDB is corrupted." detail={null} image="connection_error" style={{ height: "auto" }} />
+                    <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.errorOnDBOpen)}</div>
+                </div>
+            );
+        }
         return (
             <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
                 <Notice
@@ -263,65 +287,64 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                     image="generic_error"
                     style={{ height: "auto" }}
                 />
-                <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>
-                    {tab.errorOnDBOpen instanceof Error ?
-                        `${tab.errorOnDBOpen.stack !== undefined ? tab.errorOnDBOpen.stack : tab.errorOnDBOpen.toString()}${
-                            tab.errorOnDBOpen.cause !== undefined ?
-                                `\nCaused by: ${((): unknown => {
-                                    try {
-                                        return typeof tab.errorOnDBOpen.cause === "object" ? JSON.stringify(tab.errorOnDBOpen.cause) : tab.errorOnDBOpen.cause;
-                                    } catch {
-                                        return tab.errorOnDBOpen.cause;
-                                    }
-                                })()}`
-                            :   ""
-                        }`
-                    :   String(
-                            (function (): unknown {
-                                try {
-                                    return typeof tab.errorOnDBOpen === "object" ? JSON.stringify(tab.errorOnDBOpen) : tab.errorOnDBOpen;
-                                } catch {
-                                    return tab.errorOnDBOpen;
-                                }
-                            })()
-                        )
-                    }
-                </div>
+                <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.errorOnDBOpen)}</div>
             </div>
         );
     }
     if (!tab.cachedDBKeys) await tab.awaitCachedDBKeys!;
     signal.throwIfAborted();
+    if (tab.corruptedDBError) {
+        return (
+            <div style="display: flex; width: -webkit-fill-available; height: -webkit-fill-available; overflow: auto; flex: 1; flex-direction: column; align-items: center; justify-content: start;">
+                <Notice title="Corrupted LevelDB" subtitle="The LevelDB is corrupted." detail={null} image="connection_error" style={{ height: "auto" }} />
+                <div style={{ color: "red", fontFamily: "monospace", whiteSpace: "pre" }}>{stringifyError(tab.corruptedDBError)}</div>
+            </div>
+        );
+    }
     const rawKeys: Buffer[] = tab.cachedDBKeys!.TickingArea;
-    const keys: KeyData[] = await Promise.all(
-        rawKeys.map(
-            async (key: Buffer): Promise<KeyData> => ({
-                rawKey: key,
-                displayKey: getKeyDisplayName(key),
-                data: (await NBT.parse((await tab.db!.get(key))!).catch((): null => null)) as any,
-            })
-        )
-    );
-    // globalThis.a = keys;
-    let dynamicProperties: NBT.NBT | undefined = await tab
-        .db!.get("DynamicProperties")
-        .then((data: Buffer | null): Promise<NBT.NBT> | undefined =>
-            data ? NBT.parse(data!).then((data: { parsed: NBT.NBT; type: NBT.NBTFormat; metadata: NBT.Metadata }): NBT.NBT => data.parsed) : undefined
-        )
-        .catch((e: any): undefined => (console.error(e), undefined));
-    // console.log(dynamicProperties);
-    let mode: ConfigConstants.views.TickingAreas.TickingAreasTabMode = config.views.tickingAreas.mode;
-    let tablesContents: JSX.Element[][] = await Promise.all(
-        ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
-            async (sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number]): Promise<JSX.Element[]> =>
-                await getTickingAreasTabContentsRows({
-                    tab,
-                    keys,
-                    dynamicProperties,
-                    mode: (sectionID === null ? mode : `${mode}_${sectionID}`) as ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode,
+    const asyncMode: boolean =
+        "__FORCE_ASYNC_KEY_MODE__" in window ? !!window.__FORCE_ASYNC_KEY_MODE__
+        : config.useAsyncModeInEntryViews === "auto" ?
+            rawKeys.length >= config.asyncModeEntryThreshold ||
+            Object.values(tab.cachedDBKeys!).reduce((a: number, b: Buffer[]): number => a + b.length, 0) >= config.asyncModeTotalKeyCountThreshold
+        :   config.useAsyncModeInEntryViews;
+    let keys: KeyData[] = [];
+    async function reloadKeys(): Promise<void> {
+        keys = await Promise.all(
+            rawKeys.map(
+                async (key: Buffer): Promise<KeyData> => ({
+                    rawKey: key,
+                    displayKey: getKeyDisplayName(key),
+                    data: asyncMode ? undefined : ((await NBT.parse((await tab.db!.get(key))!).catch((): null => null)) as KeyData["data"]),
                 })
-        )
-    );
+            )
+        );
+    }
+    await reloadKeys();
+    let targetKeys: KeyData[] = keys;
+    // globalThis.a = keys;
+    let mode: ConfigConstants.views.TickingAreas.TickingAreasTabMode = config.views.tickingAreas.mode;
+    let currentUpdateTablesContentsFunction: ((updateMode: UpdateTablesContentsMode) => Promise<void>) | null = null;
+    let emptyTablesContents: JSX.Element[][] =
+        asyncMode ?
+            [[]]
+        :   await Promise.all(
+                ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
+                    async (
+                        sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number]
+                    ): Promise<JSX.Element[]> =>
+                        await getTickingAreasTabContentsRows({
+                            tab,
+                            keys,
+                            // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- There is only one section atm, if another section is ever added, remove this disable comment.
+                            mode: sectionID === null ? mode : `${mode}_${sectionID}`,
+                            get updateTablesContents(): ((updateMode: UpdateTablesContentsMode) => Promise<void>) | null {
+                                return currentUpdateTablesContentsFunction;
+                            },
+                        })
+                )
+            );
+    let tablesContents: JSX.Element[][] = emptyTablesContents;
     function Contents(): JSX.Element {
         const tablesContainerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
         const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
@@ -332,11 +355,65 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
             searchButton: useRef<HTMLButtonElement>(null),
             helpButton: useRef<HTMLButtonElement>(null),
         };
-        const viewOptionsRefs = {
-            viewOptionsContainer: useRef<HTMLDivElement>(null),
-            viewOptionsTabbedSelector: useRef<HTMLDivElement>(null),
-        };
+        // const viewOptionsRefs = {
+        //     viewOptionsContainer: useRef<HTMLDivElement>(null),
+        //     viewOptionsTabbedSelector: useRef<HTMLDivElement>(null),
+        // };
+        async function getTablesContentsInRange(sectionIndex: number, start: number, end: number): Promise<JSX.Element[]> {
+            const sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number] =
+                ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode][sectionIndex]!;
+            return await getTickingAreasTabContentsRows({
+                tab,
+                keys: await Promise.all(
+                    targetKeys.slice(start, end).map(
+                        async (key: KeyData): Promise<KeyData> => ({
+                            ...key,
+                            data: (await NBT.parse((await tab.db!.get(key.rawKey))!).catch((): null => null)) as KeyData["data"],
+                        })
+                    )
+                ),
+                // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- There is only one section atm, if another section is ever added, remove this disable comment.
+                mode: sectionID === null ? mode : `${mode}_${sectionID}`,
+                get updateTablesContents(): ((updateMode: UpdateTablesContentsMode) => Promise<void>) | null {
+                    return currentUpdateTablesContentsFunction;
+                },
+            });
+        }
+        async function _loadTablesContentsInRange(sectionIndex: number, start: number, end: number): Promise<void> {
+            if (!asyncMode) return;
+            // const sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number] =
+            //     ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode][sectionIndex]!;
+            tablesContents = [...tablesContents];
+            tablesContents[sectionIndex] = [...emptyTablesContents[sectionIndex]!];
+            tablesContents[sectionIndex].splice(start, end - start, ...(await getTablesContentsInRange(sectionIndex, start, end)));
+        }
+        function getSectionEntryCounts(): number[] {
+            return ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
+                (sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number]): number => {
+                    switch (sectionID) {
+                        case null:
+                            return targetKeys.length;
+                        default:
+                            return NaN;
+                    }
+                }
+            );
+        }
         function TablesContents(): JSX.Element {
+            const localTablesContents: Observable<JSX.Element[][]> = createObservable([[]]);
+            if (asyncMode) {
+                // TODO: Add an error handler to this.
+                void Promise.all(
+                    ConfigConstants.views.Maps.mapsTabModeToSectionIDs[mode].map(
+                        async (
+                            _sectionID: (typeof ConfigConstants.views.Maps.mapsTabModeToSectionIDs)[typeof mode][number],
+                            index: number
+                        ): Promise<JSX.Element[]> => await getTablesContentsInRange(index, 0, 20)
+                    )
+                ).then((tablesContents: JSX.Element[][]): void => {
+                    localTablesContents.set(tablesContents);
+                });
+            }
             return (
                 <>
                     {...ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
@@ -346,11 +423,22 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                         ): JSX.Element => {
                             function Test1(): JSX.Element {
                                 const bodyRef: RefObject<HTMLTableSectionElement> = useRef<HTMLTableSectionElement>(null);
+                                useEffect((): (() => void) => {
+                                    return (): void => {
+                                        if (bodyRef.current) render(null, bodyRef.current);
+                                    };
+                                });
+                                localTablesContents.observe((tablesContents: JSX.Element[][]): void => {
+                                    if (!asyncMode || !bodyRef.current) return;
+                                    render(null, bodyRef.current);
+                                    render(<>{...tablesContents[index]!}</>, bodyRef.current);
+                                });
                                 // const [columnHeadersContextMenu_isOpen, columnHeadersContextMenu_setOpen] = useState(false);
                                 // const [columnHeadersContextMenu_anchorPoint, columnHeadersContextMenu_setAnchorPoint] = useState({ x: 0, y: 0 });
                                 const headerName = ConfigConstants.views.TickingAreas.tickingAreasTabModeSectionHeaderNames[mode][index];
-                                const sectionMode: ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode = (
-                                    sectionID === null ? mode : `${mode}_${sectionID}`) as ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode;
+                                const sectionMode: ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode =
+                                    // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- There is only one section atm, if another section is ever added, remove this disable comment.
+                                    sectionID === null ? mode : `${mode}_${sectionID}`;
                                 return (
                                     <>
                                         {/* TO-DO: Add in this context menu once the bug with it is fixed. https://github.com/szhsin/react-menu/issues/1591 */}
@@ -387,7 +475,13 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                                             columnID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToColumnIDs)[typeof sectionMode][number]
                                                         ): JSX.SpecificElement<"th"> => {
                                                             const displayName = ConfigConstants.views.TickingAreas.columnIDToDisplayName[columnID];
-                                                            return <th>{typeof displayName === "string" ? displayName : (displayName as any).headerLabel}</th>;
+                                                            return (
+                                                                <th>
+                                                                    {typeof displayName === "string" ?
+                                                                        displayName
+                                                                    :   (displayName as { optionLabel: string; headerLabel: string }).headerLabel}
+                                                                </th>
+                                                            );
                                                         }
                                                     )}
                                                 </tr>
@@ -397,16 +491,26 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                                 <tr class="table-footer-row-page-navigation">
                                                     <td colSpan={ConfigConstants.views.TickingAreas.tickingAreasTabModeToColumnIDs[sectionMode].length}>
                                                         <PageNavigation
-                                                            totalPages={Math.ceil(tablesContents[index]!.length / 20)}
-                                                            onPageChange={(page: number): void => {
+                                                            // BUG: The page count here only updates in async mode when rerendering this component.
+                                                            totalPages={Math.ceil(getSectionEntryCounts()[index]! / 20)}
+                                                            onPageChange={async (page: number): Promise<void> => {
                                                                 if (!bodyRef.current) return;
-                                                                // let tempElement: HTMLDivElement = document.createElement("div");
+                                                                if (asyncMode) {
+                                                                    localTablesContents.get()[index] = await getTablesContentsInRange(
+                                                                        index,
+                                                                        (page - 1) * 20,
+                                                                        page * 20
+                                                                    );
+                                                                }
                                                                 render(null, bodyRef.current);
                                                                 render(
-                                                                    <>{...tablesContents[index]!.slice((page - 1) * 20, page * 20)}</>,
-                                                                    bodyRef.current /* tempElement */
+                                                                    <>
+                                                                        {...asyncMode ?
+                                                                            localTablesContents.get()[index]!
+                                                                        :   tablesContents[index]!.slice((page - 1) * 20, page * 20)}
+                                                                    </>,
+                                                                    bodyRef.current
                                                                 );
-                                                                // bodyRef.current.replaceChildren(...tempElement.children);
                                                             }}
                                                         />
                                                     </td>
@@ -422,21 +526,25 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                 </>
             );
         }
-        let query: Omit<TabManagerTab_LevelDBSearchQuery, "searchTargets"> & {
+        const query: Omit<TabManagerTab_LevelDBSearchQuery<true>, "searchTargets"> & {
             searchTargets: {
                 key: Buffer<ArrayBufferLike>;
                 displayKey: string;
-                value: {
-                    parsed: NBT.NBT;
-                    type: NBT.NBTFormat;
-                    metadata: NBT.Metadata;
-                }
+                value:
+                    | {
+                          parsed: NBT.NBT;
+                          type: NBT.NBTFormat;
+                          metadata: NBT.Metadata;
+                      }
+                    | (() => Promise<{ parsed: NBT.NBT; type: NBT.NBTFormat; metadata: NBT.Metadata } | null | undefined>)
                     | null
                     | undefined;
-                valueType: {
-                    readonly type: "NBT";
-                };
-                contentType: "ActorPrefix";
+                valueType:
+                    | {
+                          readonly type: "NBT";
+                      }
+                    | Extract<EntryContentTypeFormatData, { type: "custom"; resultType: "JSONNBT" }>;
+                contentType: "TickingArea";
                 data: KeyData;
                 searchableContents: string[];
             }[];
@@ -446,9 +554,13 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                     ({
                         key: key.rawKey,
                         displayKey: key.displayKey,
-                        value: key.data,
-                        valueType: entryContentTypeToFormatMap.ActorPrefix,
-                        contentType: "ActorPrefix",
+                        value:
+                            asyncMode ?
+                                async (): Promise<NonNullable<KeyData["data"]>> =>
+                                    (await NBT.parse((await tab.db!.get(key.rawKey))!)) as NonNullable<KeyData["data"]>
+                            :   key.data!,
+                        valueType: entryContentTypeToFormatMap.TickingArea,
+                        contentType: "TickingArea",
                         data: key,
                         searchableContents: [
                             key.displayKey,
@@ -465,63 +577,117 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                         customDataFields: {
                             // TODO: Uncomment the below line and implement a search query for checking for entries with invalid data.
                             // hasInvalidData: key.data === null,
-                            contents: ((): string => {
-                                if (key.data === null) return "";
-                                try {
-                                    return prettyPrintSNBT(prismarineToSNBT(key.data.parsed), { indent: 0 });
-                                } catch {
-                                    return "";
-                                }
-                            })(),
+                            contents:
+                                asyncMode ?
+                                    async (): Promise<string> => {
+                                        try {
+                                            return prettyPrintSNBT(prismarineToSNBT((await NBT.parse((await tab.db!.get(key.rawKey))!)).parsed), { indent: 0 });
+                                        } catch {
+                                            return "";
+                                        }
+                                    }
+                                :   ((): string => {
+                                        if (key.data === null) return "";
+                                        try {
+                                            return prettyPrintSNBT(prismarineToSNBT(key.data!.parsed), { indent: 0 });
+                                        } catch {
+                                            return "";
+                                        }
+                                    })(),
                         },
-                    }) as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number]
+                    }) as const satisfies NonNullable<TabManagerTab_LevelDBSearchQuery<true>["searchTargets"]>[number]
             ),
         };
-        async function updateTablesContents(reloadData: boolean): Promise<void> {
+        async function updateTablesContents(updateMode: UpdateTablesContentsMode): Promise<void> {
+            // IDEA: Add a way to preserve current page (and use it for when deleting LevelDB entries).
+            // TODO: Add an error handler to this function.
             if (!tablesContainerRef.current) return;
-            if (reloadData) {
+            if (updateMode >= 3) {
+                await tab.refreshCachedDBKeys();
+            }
+            if (updateMode >= 2) {
+                await reloadKeys();
+                // BUG: This does not refresh the query variables (maybe only refresh them is there are new keys, and otherwise just remove the removed keys).
+            }
+            if (updateMode >= 1) {
                 mode = config.views.tickingAreas.mode;
                 console.debug(query);
-                tablesContents = await Promise.all(
-                    ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
-                        async (
-                            sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number]
-                        ): Promise<JSX.Element[]> =>
-                            await getTickingAreasTabContentsRows({
-                                tab,
-                                keys:
-                                    Object.keys(query).length > 1 ?
-                                        tab
-                                            .dbSearch!.search(query)
-                                            .toArray()
-                                            .map((key): KeyData => key.originalObject.data)
-                                    :   keys,
-                                dynamicProperties,
-                                mode: (sectionID === null ? mode : `${mode}_${sectionID}`) as ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode,
-                            })
-                    )
-                );
+                if (asyncMode) {
+                    targetKeys =
+                        Object.keys(query).length > 1 ?
+                            await (async (): Promise<KeyData[]> => {
+                                const iterator = tab.dbSearch!.searchAsync(query, true);
+                                let i: number = 0;
+                                let t: number = Date.now();
+                                const results: KeyData[] = [];
+                                const formatter = new Intl.NumberFormat();
+                                for await (const value of iterator) {
+                                    i++;
+                                    if (t + 15 < Date.now()) {
+                                        if (loadingScreenMessageContainerRef.current) {
+                                            loadingScreenMessageContainerRef.current.textContent = `Searching LevelDB: ${formatter.format(i)}/${formatter.format(keys.length)} (${formatter.format(results.length)} results)...`;
+                                        }
+                                        signal.throwIfAborted();
+                                        await sleep(5);
+                                        t = Date.now();
+                                    }
+                                    if (!value) continue;
+                                    if (typeof value === "number") {
+                                        i += value - 1;
+                                        continue;
+                                    }
+                                    results.push(value.originalObject.data);
+                                }
+                                return results;
+                            })()
+                        :   keys;
+                } else {
+                    emptyTablesContents = await Promise.all(
+                        ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs[mode].map(
+                            async (
+                                sectionID: (typeof ConfigConstants.views.TickingAreas.tickingAreasTabModeToSectionIDs)[typeof mode][number]
+                            ): Promise<JSX.Element[]> =>
+                                await getTickingAreasTabContentsRows({
+                                    tab,
+                                    keys:
+                                        Object.keys(query).length > 1 ?
+                                            tab
+                                                .dbSearch!.search(query)
+                                                .toArray()
+                                                .map((key): KeyData => key.originalObject.data)
+                                        :   keys,
+                                    // eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- There is only one section atm, if another section is ever added, remove this disable comment.
+                                    mode: sectionID === null ? mode : `${mode}_${sectionID}`,
+                                    get updateTablesContents(): ((updateMode: UpdateTablesContentsMode) => Promise<void>) | null {
+                                        return currentUpdateTablesContentsFunction;
+                                    },
+                                })
+                        )
+                    );
+                    tablesContents = emptyTablesContents;
+                }
             }
-            const tempElement: HTMLDivElement = document.createElement("div");
-            render(<TablesContents />, tempElement);
-            tablesContainerRef.current.replaceChildren(...tempElement.children);
+            render(null, tablesContainerRef.current);
+            render(<TablesContents />, tablesContainerRef.current);
         }
+        currentUpdateTablesContentsFunction = updateTablesContents;
         useEffect((): (() => void) => {
             function onModeChanged(): void {
-                updateTablesContents(true);
+                void updateTablesContents(UpdateTablesContentsMode.ReloadTablesContents);
             }
             function onSimpleModeColumnsChanged(): void {
                 if (mode !== "simple") return;
-                updateTablesContents(false);
+                void updateTablesContents(UpdateTablesContentsMode.None);
             }
             config.on("settingChanged:views.tickingAreas.mode", onModeChanged);
             config.on("settingChanged:views.tickingAreas.modeSettings.simple.columns", onSimpleModeColumnsChanged);
             return (): void => {
                 config.off("settingChanged:views.tickingAreas.mode", onModeChanged);
                 config.off("settingChanged:views.tickingAreas.modeSettings.simple.columns", onSimpleModeColumnsChanged);
+                if (tablesContainerRef.current) render(null, tablesContainerRef.current);
             };
         });
-        let lastHideErrorPopupFunction: (() => void) | undefined = undefined;
+        let lastHideErrorPopupFunction: (() => void) | undefined;
         return (
             <>
                 {/* <div
@@ -627,16 +793,17 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                     });
                                 }
                                 for (const key in queryData) {
-                                    if ([...getKeywordedOperators(["typeid", "nbt", "uuid", "name", "contents"])].includes(key as any)) continue;
+                                    if (!Object.hasOwn(queryData, key)) continue;
+                                    if ([...getKeywordedOperators(["typeid", "nbt", "uuid", "name", "contents"])].includes(key as never)) continue;
                                     if (
-                                        !keywordPrefixOperators.includes(key.slice(0, 1) as any) &&
-                                        keywords.includes(key.slice(1) as any) &&
+                                        !keywordPrefixOperators.includes(key.slice(0, 1) as never) &&
+                                        keywords.includes(key.slice(1) as never) &&
                                         /^[^a-z0-9]$/i.test(key.slice(0, 1))
                                     ) {
                                         showError({ message: `Unknown operator: ${key.slice(0, 1)}` });
-                                    } else if (!keywordedOperators.includes(key as any)) {
+                                    } else if (!keywordedOperators.includes(key as never)) {
                                         showError({
-                                            message: `Unknown filter: ${keywordPrefixOperators.includes(key.slice(0, 1) as any) ? key.slice(1) : key}`,
+                                            message: `Unknown filter: ${keywordPrefixOperators.includes(key.slice(0, 1) as never) ? key.slice(1) : key}`,
                                         });
                                     } else {
                                         showError({ message: `Operator ${key.slice(0, 1)} is not supported for filter: ${key.slice(1)}` });
@@ -674,17 +841,19 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                     function parseNBTQueries(queries: string[]): TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery[] {
                                         return queries
                                             .map((v: string): TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined => {
-                                                let data: TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined = undefined;
+                                                let data: TabManagerTab_LevelDBSearchQuery_NBTTags_TagQuery | undefined;
                                                 try {
-                                                    const val: any = JSON.parse(v);
+                                                    const val: unknown = JSON.parse(v);
                                                     if (typeof val !== "object") {
+                                                        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
                                                         switch (typeof val) {
                                                             // case "string":
                                                             //     if ()
                                                             default:
-                                                                throw new Error();
+                                                                throw new SyntaxError(`Expected a JSON object for NBT query, but got ${typeof val} instead.`);
                                                         }
                                                     } else {
+                                                        if (val === null) throw new SyntaxError("Expected a JSON object for NBT query, but got null instead.");
                                                         if (
                                                             [
                                                                 "path",
@@ -698,13 +867,13 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                                         ) {
                                                             data = val;
                                                         } else {
-                                                            throw new Error();
+                                                            throw new SyntaxError("Missing known fields for NBT query.");
                                                         }
                                                     }
-                                                } catch {
+                                                } catch (e) {
                                                     if (v.split("=").length === 2) {
                                                         let [key, value] = v.split("=");
-                                                        let tagType: NBT.TagType | undefined = undefined;
+                                                        let tagType: NBT.TagType | undefined;
                                                         if (key?.includes(":")) {
                                                             let preKey: string;
                                                             [preKey, key] = key.split(":") as [preKey: string, key: string, ...string[]];
@@ -714,15 +883,17 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                                                 }
                                                             }
                                                         }
-                                                        let path: string[] | undefined = key?.split("/");
+                                                        const path: string[] | undefined = key?.split("/");
                                                         data = {};
                                                         data.key = key;
                                                         data.value = value;
                                                         data.path = path;
                                                         data.tagType = tagType;
                                                     } else {
+                                                        // TODO: The actual error should be displayed in the error message. #54
+                                                        reportError(e); // TEMP: Remove this once the actual error is included in the error message.
                                                         showError({ message: `Invalid NBT query: ${v}` });
-                                                        throw new Error("Error to return but already handled.");
+                                                        throw new Error("Error to return but already handled.", { cause: e });
                                                     }
                                                 }
                                                 return data;
@@ -816,16 +987,10 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                                 }
                                 if (searchRefs.searchTextBox.current) searchRefs.searchTextBox.current.blur();
                                 if (tablesContainerRef.current) {
-                                    const tempElement: HTMLDivElement = document.createElement("div");
-                                    render(
-                                        <div style="width: 100%; height: 100%; position: fixed; bottom: 0; left: 0; display: flex; flex-direction: row; overflow: auto;">
-                                            <LoadingScreenContents messageContainerRef={loadingScreenMessageContainerRef} />
-                                        </div>,
-                                        tempElement
-                                    );
-                                    tablesContainerRef.current.replaceChildren(...tempElement.children);
+                                    render(null, tablesContainerRef.current);
+                                    render(<LoadingScreenContents messageContainerRef={loadingScreenMessageContainerRef} />, tablesContainerRef.current);
                                 }
-                                updateTablesContents(true);
+                                void updateTablesContents(UpdateTablesContentsMode.ReloadTablesContents);
                             } catch (e) {
                                 if (e instanceof Error && e.message === "Error to return but already handled.") return;
                                 throw e;
@@ -840,7 +1005,7 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                         class="search-help-button piximg invert_on_light_theme"
                         title="Help"
                         onClick={(): void => {
-                            let containerElement: HTMLDivElement = document.createElement("div");
+                            const containerElement: HTMLDivElement = document.createElement("div");
                             containerElement.style.display = "contents";
                             function OverlaySearchSyntaxHelpMenu(): JSX.SpecificElement<"div"> {
                                 const overlayElementRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
@@ -866,7 +1031,7 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
                     </button>
                     <div class="search-text-box-error-popup" ref={searchRefs.searchTextBoxErrorPopup}></div>
                 </div>
-                <div style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
+                <div class="fill-available-when-contains-loading-screen" style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
                     <TablesContents />
                 </div>
             </>
@@ -875,6 +1040,42 @@ async function getTickingAreasTabContents(tab: TabManagerTab, signal: AbortSigna
     return <Contents />;
 }
 
+type CopyContextMenuItemValue =
+    | {
+          /**
+           * The value to copy when the context menu item is selected.
+           *
+           * If not provided, the context menu item cannot be clicked and only the items in the submenu can be clicked.
+           */
+          value: string;
+          /**
+           * Additional value format options to show in a submenu for the user to copy.
+           */
+          formatOptions?: undefined;
+      }
+    | {
+          /**
+           * The value to copy when the context menu item is selected.
+           *
+           * If not provided, the context menu item cannot be clicked and only the items in the submenu can be clicked.
+           */
+          value?: string | undefined;
+          /**
+           * Additional value format options to show in a submenu for the user to copy.
+           */
+          formatOptions: {
+              /**
+               * The option label.
+               */
+              label: string;
+              /**
+               * The value to copy when the option is selected.
+               */
+              value: string;
+          }[];
+      };
+
+// eslint-disable-next-line @typescript-eslint/require-await -- TEMP
 async function getTickingAreasTabContentsRows(data: {
     /**
      * The tab manager tab.
@@ -884,260 +1085,465 @@ async function getTickingAreasTabContentsRows(data: {
      * The full list of key data to display.
      */
     keys: KeyData[];
-    dynamicProperties?: NBT.NBT | undefined;
     /**
      * The mode of the tab.
      */
     mode: ConfigConstants.views.TickingAreas.TickingAreasTabSectionMode;
+    get updateTablesContents(): ((updateMode: UpdateTablesContentsMode) => Promise<void>) | null;
 }): Promise<JSX.Element[]> {
     // const columns = config
     switch (data.mode) {
+        // TODO (UX): Use the Intl number formatter on the displayed column values (and maybe have separate formatted and raw copy options).
         case "simple": {
             const columns = config.views.tickingAreas.modeSettings.simple.columns;
             return data.keys.map((key: KeyData): JSX.Element => {
-                function onEntryMiddleClick(_event: TargetedMouseEvent<HTMLTableRowElement>): void {
-                    data.tab.openTab(
-                        {
-                            contentType: "TickingArea",
-                            icon: "auto",
-                            name: key.displayKey,
-                            parentTab: data.tab,
-                            target: {
-                                type: "LevelDBEntry",
-                                key: key.rawKey,
+                let copyContextMenuItemValue: CopyContextMenuItemValue | null = null as CopyContextMenuItemValue | null;
+                function Row(): JSX.Element {
+                    const [entryContextMenu_isOpen, entryContextMenu_setOpen] = useState(false);
+                    const [entryContextMenu_anchorPoint, entryContextMenu_setAnchorPoint] = useState({ x: 0, y: 0 });
+                    function onEntryRightClick(event: JSX.TargetedMouseEvent<HTMLTableRowElement>): void {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        // const clickPosition: { x: number; y: number } = {
+                        //     x: event.clientX,
+                        //     y: event.clientY,
+                        // };
+                        // console.log(clickPosition);
+
+                        copyContextMenuItemValue = null;
+                        valueCopyContextItemConfiguration: if (rowRef.current && event.target !== null && event.target instanceof Element) {
+                            const containerCell: HTMLTableCellElement | null = event.target.closest("td");
+                            if (containerCell?.parentElement !== rowRef.current) break valueCopyContextItemConfiguration;
+                            if (containerCell.dataset.copyData === undefined) break valueCopyContextItemConfiguration;
+                            copyContextMenuItemValue = JSON.parse(containerCell.dataset.copyData) as CopyContextMenuItemValue;
+                        }
+
+                        entryContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
+                        entryContextMenu_setOpen(true);
+                    }
+                    function onEntryMiddleClick(_event: TargetedMouseEvent<HTMLTableRowElement>): void {
+                        data.tab.openTab(
+                            {
+                                contentType: "TickingArea",
+                                icon: "auto",
+                                name: key.displayKey,
+                                parentTab: data.tab,
+                                target: {
+                                    type: "LevelDBEntry",
+                                    key: key.rawKey,
+                                },
                             },
-                        },
-                        false
-                    );
+                            false
+                        );
+                    }
+                    const rowRef: RefObject<HTMLTableRowElement> = useRef<HTMLTableRowElement>(null);
+                    try {
+                        return (
+                            <>
+                                <ControlledMenu
+                                    anchorPoint={entryContextMenu_anchorPoint}
+                                    state={entryContextMenu_isOpen ? "open" : "closed"}
+                                    direction="right"
+                                    onClose={(): void => void entryContextMenu_setOpen(false)}
+                                >
+                                    {!data.tab.readonly && (
+                                        <MenuItem
+                                            onClick={async (): Promise<void> => {
+                                                if (!data.tab.db) return;
+                                                if (!data.tab.db.isOpen()) return;
+                                                if (!data.tab.cachedDBKeys) return;
+                                                const deletionSuccess: boolean = await data.tab.db.delete(key.rawKey);
+                                                if (!deletionSuccess) {
+                                                    await dialog.showMessageBox({
+                                                        type: "error",
+                                                        title: "Error",
+                                                        message: "Something went wrong while deleting the entry.",
+                                                        buttons: ["OK"],
+                                                        noLink: true,
+                                                    });
+                                                    return;
+                                                }
+                                                data.tab.setLevelDBIsModified();
+                                                const cachedIndex: number = data.tab.cachedDBKeys.TickingArea.findIndex((k: Buffer): boolean =>
+                                                    key.rawKey.equals(k)
+                                                );
+                                                if (cachedIndex !== -1) data.tab.cachedDBKeys.TickingArea.splice(cachedIndex, 1);
+                                                await data.updateTablesContents?.(UpdateTablesContentsMode.ReloadKeysAndTablesContents);
+                                            }}
+                                        >
+                                            Delete LevelDB Entry
+                                        </MenuItem>
+                                    )}
+                                    {!copyContextMenuItemValue || copyContextMenuItemValue.value !== undefined || !copyContextMenuItemValue.formatOptions ?
+                                        <MenuItem
+                                            onClick={(_event: ContextMenu_ClickEvent): void => {
+                                                // if (!(event.syntheticEvent.currentTarget instanceof HTMLLIElement)) return;
+                                                // event.syntheticEvent.currentTarget.ariaDisabled = "true";
+                                                // event.syntheticEvent.currentTarget.classList.add("szh-menu__item--disabled");
+                                                if (copyContextMenuItemValue?.value === undefined) return;
+                                                clipboard.writeText(copyContextMenuItemValue.value);
+                                                // copyContextMenuItemValue = null;
+                                            }}
+                                            disabled={copyContextMenuItemValue?.value === undefined}
+                                        >
+                                            Copy Cell Value
+                                        </MenuItem>
+                                    :   null}
+                                    {!!copyContextMenuItemValue?.formatOptions && (
+                                        <SubMenu label="Copy Cell Value as...">
+                                            {...copyContextMenuItemValue.formatOptions.map(
+                                                (formatOption: NonNullable<CopyContextMenuItemValue["formatOptions"]>[number]): JSX.Element => (
+                                                    <MenuItem
+                                                        onClick={(_event: ContextMenu_ClickEvent): void => {
+                                                            clipboard.writeText(formatOption.value);
+                                                            copyContextMenuItemValue = null;
+                                                        }}
+                                                    >
+                                                        {formatOption.label}
+                                                    </MenuItem>
+                                                )
+                                            )}
+                                        </SubMenu>
+                                    )}
+                                </ControlledMenu>
+                                <tr
+                                    data-key={key.rawKey}
+                                    onDblClick={(): void => {
+                                        data.tab.openTab({
+                                            contentType: "TickingArea",
+                                            icon: "auto",
+                                            name: key.displayKey,
+                                            parentTab: data.tab,
+                                            target: {
+                                                type: "LevelDBEntry",
+                                                key: key.rawKey,
+                                            },
+                                        });
+                                    }}
+                                    onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
+                                        // Treat Alt+Click as a middle click.
+                                        if (!event.altKey) return;
+                                        onEntryMiddleClick(event);
+                                    }}
+                                    onAuxClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
+                                        if (event.button !== 1) return;
+                                        onEntryMiddleClick(event);
+                                    }}
+                                    onContextMenu={onEntryRightClick}
+                                    ref={rowRef}
+                                >
+                                    {columns.map((column: (typeof columns)[number]): JSX.Element => {
+                                        switch (column) {
+                                            case "DBKey":
+                                                return (
+                                                    <td
+                                                        data-copy-data={JSON.stringify({
+                                                            formatOptions: [
+                                                                { label: "Raw key hex", value: key.rawKey.toString("hex") },
+                                                                { label: "Display key", value: key.displayKey },
+                                                            ],
+                                                        } satisfies CopyContextMenuItemValue)}
+                                                    >
+                                                        {key.displayKey}
+                                                    </td>
+                                                );
+                                            case "EntityID": {
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.EntityId?.type !== "long") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                const cellValue: string = String(toLong(key.data.parsed.value.EntityId.value));
+                                                return (
+                                                    <td data-copy-data={JSON.stringify({ value: cellValue } satisfies CopyContextMenuItemValue)}>
+                                                        {cellValue}
+                                                    </td>
+                                                );
+                                            }
+                                            case "Dimension": {
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.Dimension?.type !== "int") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                const cellValue: string = String(
+                                                    dimensions[key.data.parsed.value.Dimension.value] ?? key.data.parsed.value.Dimension.value
+                                                );
+                                                return (
+                                                    <td data-copy-data={JSON.stringify({ value: cellValue } satisfies CopyContextMenuItemValue)}>
+                                                        {cellValue}
+                                                    </td>
+                                                );
+                                            }
+                                            case "From":
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.MinX?.type !== "int" || key.data.parsed.value.MinZ?.type !== "int") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                return (
+                                                    <td
+                                                        data-copy-data={JSON.stringify({
+                                                            formatOptions: [
+                                                                {
+                                                                    label: "X Z",
+                                                                    value: [key.data.parsed.value.MinX.value, key.data.parsed.value.MinZ.value]
+                                                                        .map((v: number): string => v.toString())
+                                                                        .join(" "),
+                                                                },
+                                                                {
+                                                                    label: "X,Z",
+                                                                    value: [key.data.parsed.value.MinX.value, key.data.parsed.value.MinZ.value]
+                                                                        .map((v: number): string => v.toString())
+                                                                        .join(","),
+                                                                },
+                                                            ],
+                                                        } satisfies CopyContextMenuItemValue)}
+                                                    >
+                                                        {[key.data.parsed.value.MinX.value, key.data.parsed.value.MinZ.value]
+                                                            .map((v: number): string => v.toString())
+                                                            .join(",")}
+                                                    </td>
+                                                );
+                                            case "To":
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.MaxX?.type !== "int" || key.data.parsed.value.MaxZ?.type !== "int") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                return (
+                                                    <td
+                                                        data-copy-data={JSON.stringify({
+                                                            formatOptions: [
+                                                                {
+                                                                    label: "X Z",
+                                                                    value: [key.data.parsed.value.MaxX.value, key.data.parsed.value.MaxZ.value]
+                                                                        .map((v: number): string => v.toString())
+                                                                        .join(" "),
+                                                                },
+                                                                {
+                                                                    label: "X,Z",
+                                                                    value: [key.data.parsed.value.MaxX.value, key.data.parsed.value.MaxZ.value]
+                                                                        .map((v: number): string => v.toString())
+                                                                        .join(","),
+                                                                },
+                                                            ],
+                                                        } satisfies CopyContextMenuItemValue)}
+                                                    >
+                                                        {[key.data.parsed.value.MaxX.value, key.data.parsed.value.MaxZ.value]
+                                                            .map((v: number): string => v.toString())
+                                                            .join(",")}
+                                                    </td>
+                                                );
+                                            case "IsCircle":
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.IsCircle?.type !== "byte") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                return (
+                                                    <td
+                                                        data-copy-data={JSON.stringify({
+                                                            value: String(
+                                                                key.data.parsed.value.IsCircle.value === 1 ? true
+                                                                : key.data.parsed.value.IsCircle.value === 0 ? false
+                                                                : key.data.parsed.value.IsCircle.value
+                                                            ),
+                                                        } satisfies CopyContextMenuItemValue)}
+                                                    >
+                                                        {key.data.parsed.value.IsCircle.value === 1 ?
+                                                            <span style="color: #5F5;">True</span>
+                                                        : key.data.parsed.value.IsCircle.value === 0 ?
+                                                            <span style="color: #F55;">False</span>
+                                                        :   <span style="color: #FA5;">{key.data.parsed.value.IsCircle.value}</span>}
+                                                    </td>
+                                                );
+                                            case "MaxDistToPlayers": {
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.MaxDistToPlayers?.type !== "float") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                const cellValue: string = JSONB.stringify(key.data.parsed.value.MaxDistToPlayers.value); // JSONB preserves -0, NaN, Infinity, and -Infinity.
+                                                return (
+                                                    <td data-copy-data={JSON.stringify({ value: cellValue } satisfies CopyContextMenuItemValue)}>
+                                                        {cellValue}
+                                                    </td>
+                                                );
+                                            }
+                                            case "Name": {
+                                                if (key.data === undefined) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: yellow;">Loading...</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data === null) {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">N/A</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                if (key.data.parsed.value.Name?.type !== "string") {
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">null</span>
+                                                        </td>
+                                                    );
+                                                }
+                                                const cellValue: string = key.data.parsed.value.Name.value;
+                                                return (
+                                                    <td data-copy-data={JSON.stringify({ value: cellValue } satisfies CopyContextMenuItemValue)}>
+                                                        {cellValue}
+                                                    </td>
+                                                );
+                                            }
+                                            default:
+                                                return (
+                                                    <td>
+                                                        <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                                    </td>
+                                                );
+                                        }
+                                    })}
+                                </tr>
+                            </>
+                        );
+                    } catch (e) {
+                        console.error(e);
+                        return (
+                            <tr
+                                data-key={key.rawKey}
+                                onDblClick={(): void => {
+                                    data.tab.openTab({
+                                        contentType: "TickingArea",
+                                        icon: "auto",
+                                        name: key.displayKey,
+                                        parentTab: data.tab,
+                                        target: {
+                                            type: "LevelDBEntry",
+                                            key: key.rawKey,
+                                        },
+                                    });
+                                }}
+                                onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
+                                    // Treat Alt+Click as a middle click.
+                                    if (!event.altKey) return;
+                                    onEntryMiddleClick(event);
+                                }}
+                                onAuxClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
+                                    if (event.button !== 1) return;
+                                    onEntryMiddleClick(event);
+                                }}
+                                onContextMenu={onEntryRightClick}
+                            >
+                                <td style={{ color: "red" }}>{e as any}</td>
+                            </tr>
+                        );
+                    }
                 }
-                try {
-                    return (
-                        <tr
-                            data-key={key.rawKey}
-                            onDblClick={(): void => {
-                                data.tab.openTab({
-                                    contentType: "TickingArea",
-                                    icon: "auto",
-                                    name: key.displayKey,
-                                    parentTab: data.tab,
-                                    target: {
-                                        type: "LevelDBEntry",
-                                        key: key.rawKey,
-                                    },
-                                });
-                            }}
-                            onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
-                                // Treat Alt+Click as a middle click.
-                                if (!event.altKey) return;
-                                onEntryMiddleClick(event);
-                            }}
-                            onAuxClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
-                                if (event.button !== 1) return;
-                                onEntryMiddleClick(event);
-                            }}
-                        >
-                            {columns.map((column: (typeof columns)[number]): JSX.Element => {
-                                switch (column) {
-                                    case "DBKey":
-                                        return <td>{key.displayKey}</td>;
-                                    case "EntityID":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.EntityId?.type === "long" ?
-                                                    toLong(key.data.parsed.value.EntityId.value)
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "Dimension":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.Dimension?.type === "int" ?
-                                                    (dimensions[key.data.parsed.value.Dimension.value] ?? key.data.parsed.value.Dimension.value)
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "From":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.MinX?.type === "int" && key.data.parsed.value.MinZ?.type === "int" ?
-                                                    [key.data.parsed.value.MinX.value, key.data.parsed.value.MinZ.value]
-                                                        .map((v: number): string => v.toFixed(0))
-                                                        .join(",")
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "To":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.MaxX?.type === "int" && key.data.parsed.value.MaxZ?.type === "int" ?
-                                                    [key.data.parsed.value.MaxX.value, key.data.parsed.value.MaxZ.value]
-                                                        .map((v: number): string => v.toFixed(0))
-                                                        .join(",")
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "IsCircle":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.IsCircle?.type === "byte" ?
-                                                    key.data.parsed.value.IsCircle.value === 1 ?
-                                                        <span style="color: #5F5;">True</span>
-                                                    : key.data.parsed.value.IsCircle.value === 0 ?
-                                                        <span style="color: #F55;">False</span>
-                                                    :   <span style="color: #FA5;">{key.data.parsed.value.IsCircle.value}</span>
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "MaxDistToPlayers":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.MaxDistToPlayers?.type === "float" ?
-                                                    key.data.parsed.value.MaxDistToPlayers.value
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                    case "Name":
-                                        if (key.data === undefined) {
-                                            return (
-                                                <td>
-                                                    <span style="color: yellow;">Loading...</span>
-                                                </td>
-                                            );
-                                        }
-                                        if (key.data === null) {
-                                            return (
-                                                <td>
-                                                    <span style="color: red;">N/A</span>
-                                                </td>
-                                            );
-                                        }
-                                        return (
-                                            <td>
-                                                {key.data.parsed.value.Name?.type === "string" ?
-                                                    key.data.parsed.value.Name.value
-                                                :   <span style="color: red;">null</span>}
-                                            </td>
-                                        );
-                                }
-                            })}
-                        </tr>
-                    );
-                } catch (e) {
-                    console.error(e);
-                    return (
-                        <tr
-                            data-key={key.rawKey}
-                            onDblClick={(): void => {
-                                data.tab.openTab({
-                                    contentType: "TickingArea",
-                                    icon: "auto",
-                                    name: key.displayKey,
-                                    parentTab: data.tab,
-                                    target: {
-                                        type: "LevelDBEntry",
-                                        key: key.rawKey,
-                                    },
-                                });
-                            }}
-                            onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
-                                // Treat Alt+Click as a middle click.
-                                if (!event.altKey) return;
-                                onEntryMiddleClick(event);
-                            }}
-                            onAuxClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
-                                if (event.button !== 1) return;
-                                onEntryMiddleClick(event);
-                            }}
-                        >
-                            <td style={{ color: "red" }}>{e as any}</td>
-                        </tr>
-                    );
-                }
+                return <Row />;
             });
         }
+        // TODO: Maybe add an error message here?
+        // no default
     }
 }

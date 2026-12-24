@@ -6,10 +6,10 @@ import { readdir } from "node:fs/promises";
 /**
  * Recursively add the contents of the zip folder to a destination folder.
  *
- * @param {zip.ZipDirectoryEntry} directoryEntry The zip directory entry to extract the contents from.
- * @param {string} basePath The base path to extract the contents to.
- * @param {string} destinationFolder The subfolder of the zip and base path to extract the contents from and to respectively.
- * @returns {Promise<void>} A promise that resolves when the contents are extracted.
+ * @param directoryEntry The zip directory entry to extract the contents from.
+ * @param basePath The base path to extract the contents to.
+ * @param destinationFolder The subfolder of the zip and base path to extract the contents from and to respectively.
+ * @returns A promise that resolves when the contents are extracted.
  */
 export async function addFolderContentsReversed(
     directoryEntry: zip.ZipDirectoryEntry,
@@ -54,15 +54,20 @@ export function addFolderContents(directoryEntry: zip.ZipDirectoryEntry, basePat
  *
  * @param dir The directory.
  * @param results The current results.
+ * @param filter An optional filter function.
  * @returns The results.
  */
-export async function readdirRecursiveSafe(dir: string, results: Dirent[] = []): Promise<Dirent[]> {
-    let entries: Dirent[];
+export async function readdirRecursiveSafe(
+    dir: string,
+    results: Dirent<string>[] = [],
+    filter: (this: void, dir: string, entry: Dirent<string>) => boolean = (): true => true
+): Promise<Dirent<string>[]> {
+    let entries: Dirent<string>[];
 
     try {
-        entries = await readdir(dir, { withFileTypes: true });
-    } catch (err: any) {
-        if (err.code === "EACCES" || err.code === "EPERM") {
+        entries = (await readdir(dir, { withFileTypes: true })).filter(filter.bind(void 0, dir));
+    } catch (err: unknown) {
+        if (typeof err === "object" && err && "code" in err && (err.code === "EACCES" || err.code === "EPERM")) {
             return results;
         }
         throw err;
@@ -70,9 +75,11 @@ export async function readdirRecursiveSafe(dir: string, results: Dirent[] = []):
 
     results.push(...entries);
 
-    const subdirs = entries.filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
+    const subdirs: string[] = entries
+        .filter((entry: Dirent<string>): boolean => entry.isDirectory())
+        .map((entry: Dirent<string>): string => path.join(dir, entry.name));
 
-    await Promise.all(subdirs.map((subdir) => readdirRecursiveSafe(subdir, results)));
+    await Promise.all(subdirs.map(async (subdir: string): Promise<Dirent<string>[]> => await readdirRecursiveSafe(subdir, results)));
 
     return results;
 }

@@ -1,23 +1,25 @@
-import { BrowserWindow } from "@electron/remote";
 import {
-    DBChunkKeyEntryContentTypes,
-    DBEntryContentTypes,
+    MCDBChunkKeyEntryContentTypes,
+    MCDBEntryContentTypes,
     dimensions,
-    type DBChunkKeyEntryContentType,
-    type DBEntryContentType,
+    type MCDBChunkKeyEntryContentType,
+    type MCDBEntryContentType,
     type Dimension,
-    type SubChunkIndexDimensionVectorXZ,
+    type DimensionMCCE,
 } from "mcbe-leveldb";
 import type { JSX, RefObject, TargetedEvent } from "preact";
-import { render, useEffect, useRef } from "preact/compat";
+import { render, useRef } from "preact/compat";
 
 /**
  * Options for the {@link showDBKeyCreationDialog} function.
  */
 export interface ShowDBKeyCreationDialogOptions<O extends DBKeyCreationPromptOptionItemType> {
     options: (O | DBKeyCreationPromptOptionItemWithProperties<O>)[];
-    dimensionTypes?: Record<Dimension | `${string}:${string}`, number> | undefined;
-    dimensionTypeNameMapping?: Record<Dimension | `${string}:${string}`, string> | undefined;
+    dimensionTypes?: Record<Dimension | `${string}:${string}`, number> | Record<Dimension | DimensionMCCE | `${string}:${string}`, number> | undefined;
+    dimensionTypeNameMapping?:
+        | Record<Dimension | `${string}:${string}`, string>
+        | Record<Dimension | DimensionMCCE | `${string}:${string}`, string>
+        | undefined;
     // /**
     //  * The title of the dialog.
     //  *
@@ -59,11 +61,11 @@ type DBKeyCreationPromptOptionItemWithProperties<O extends DBKeyCreationPromptOp
     dimension: { type: O };
     entryType_chunk: {
         type: O;
-        defaultValue: DBChunkKeyEntryContentType;
+        defaultValue: MCDBChunkKeyEntryContentType;
     };
     entryType_any: {
         type: O;
-        defaultValue: DBEntryContentType;
+        defaultValue: MCDBEntryContentType;
     };
 }[O];
 
@@ -75,8 +77,8 @@ interface DBKeyCreationPromptOptionItemResults {
     chunkZ: number;
     subchunkIndex: number;
     dimension: Dimension | number;
-    entryType_chunk: DBChunkKeyEntryContentType;
-    entryType_any: DBEntryContentType;
+    entryType_chunk: MCDBChunkKeyEntryContentType;
+    entryType_any: MCDBEntryContentType;
 }
 
 /**
@@ -100,8 +102,8 @@ export type ShowDBKeyCreationDialogResult<O extends DBKeyCreationPromptOptionIte
  * Props for the {@link DBKeyCreationDialog} component.
  */
 export interface DBKeyCreationDialogProps<O extends DBKeyCreationPromptOptionItemType> extends ShowDBKeyCreationDialogOptions<O> {
-    onSubmit(data: DBKeyCreationPromptOptionItemsToDataObject<O>): void;
-    onCancel(): void;
+    onSubmit(this: void, data: DBKeyCreationPromptOptionItemsToDataObject<O>): void;
+    onCancel(this: void): void;
 }
 
 /**
@@ -127,7 +129,10 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                         function fakeAssertOptionType<T extends DBKeyCreationPromptOptionItemType>(
                             option: DBKeyCreationPromptOptionItemType | DBKeyCreationPromptOptionItemWithProperties<DBKeyCreationPromptOptionItemType>,
                             optionType: T
-                        ): asserts option is T | DBKeyCreationPromptOptionItemWithProperties<T> {}
+                        ): asserts option is T | DBKeyCreationPromptOptionItemWithProperties<T> {
+                            void option;
+                            void optionType;
+                        }
                         const optionElementId = `DBKeyCreationDialogOptionList_optionItem_${dialogTimestamp}_${index}_${optionId}`;
                         switch (optionId) {
                             case "chunkX":
@@ -138,7 +143,7 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             type="number"
                                             step="1"
                                             id={optionElementId}
-                                            class="DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
+                                            class="dialog-text-box DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
                                             data-optionid="chunkX"
                                             data-optionvalue={0}
                                             data-optionvaluetype="number"
@@ -159,7 +164,7 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             type="number"
                                             step="1"
                                             id={optionElementId}
-                                            class="DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
+                                            class="dialog-text-box DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
                                             data-optionid="chunkZ"
                                             data-optionvalue={0}
                                             data-optionvaluetype="number"
@@ -180,7 +185,7 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             type="number"
                                             step="1"
                                             id={optionElementId}
-                                            class="DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
+                                            class="dialog-text-box DBKeyCreationDialogOptionList_optionItem DBKeyCreationDialogOptionList_textInputOptionItem"
                                             data-optionid="subchunkIndex"
                                             data-optionvalue={0}
                                             data-optionvaluetype="number"
@@ -217,17 +222,23 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             }}
                                         >
                                             {props.dimensionTypes ?
-                                                (Object.entries(props.dimensionTypes) as [Dimension | `${string}:${string}`, number][])
+                                                (Object.entries(props.dimensionTypes) as [Dimension | DimensionMCCE | `${string}:${string}`, number][])
                                                     .sort(
                                                         (
-                                                            [, a]: [Dimension | `${string}:${string}`, number],
-                                                            [, b]: [Dimension | `${string}:${string}`, number]
+                                                            [, a]: [Dimension | DimensionMCCE | `${string}:${string}`, number],
+                                                            [, b]: [Dimension | DimensionMCCE | `${string}:${string}`, number]
                                                         ): number => a - b
                                                     )
                                                     .map(
-                                                        ([key, value]: [Dimension | `${string}:${string}`, number]): JSX.Element => (
-                                                            <option value={dimensions[value] ?? value} data-valuetype={typeof (dimensions[value] ?? value)}>
-                                                                {props.dimensionTypeNameMapping ? props.dimensionTypeNameMapping[key] : key}
+                                                        ([key, value]: [Dimension | DimensionMCCE | `${string}:${string}`, number]): JSX.Element => (
+                                                            // REVIEW: Should `?? dimensionsMCCE[value]` actually be included?
+                                                            <option
+                                                                value={dimensions[value] /* ?? dimensionsMCCE[value] */ ?? value}
+                                                                data-valuetype={typeof (dimensions[value] /* ?? dimensionsMCCE[value] */ ?? value)}
+                                                            >
+                                                                {props.dimensionTypeNameMapping ?
+                                                                    props.dimensionTypeNameMapping[key as keyof typeof props.dimensionTypeNameMapping]
+                                                                :   key}
                                                             </option>
                                                         )
                                                     )
@@ -263,8 +274,8 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             <option value="" selected={typeof option === "string"} disabled>
                                                 Choose Entry Type
                                             </option>
-                                            {DBChunkKeyEntryContentTypes.map(
-                                                (entryType: DBChunkKeyEntryContentType): JSX.Element => (
+                                            {MCDBChunkKeyEntryContentTypes.map(
+                                                (entryType: MCDBChunkKeyEntryContentType): JSX.Element => (
                                                     <option value={entryType} selected={entryType === (typeof option === "string" ? "" : option.defaultValue)}>
                                                         {entryType}
                                                     </option>
@@ -294,8 +305,8 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             <option value="" selected={typeof option === "string"} disabled>
                                                 Choose Entry Type
                                             </option>
-                                            {DBEntryContentTypes.map(
-                                                (entryType: DBEntryContentType): JSX.Element => (
+                                            {MCDBEntryContentTypes.map(
+                                                (entryType: MCDBEntryContentType): JSX.Element => (
                                                     <option value={entryType} selected={entryType === (typeof option === "string" ? "" : option.defaultValue)}>
                                                         {entryType}
                                                     </option>
@@ -304,6 +315,8 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                         </select>
                                     </div>
                                 );
+                            default:
+                                throw new Error(`Unknown option ID: ${optionId as string}.`);
                         }
                     }
                 )}
@@ -336,6 +349,8 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
                                             return [optionId, optionElement.dataset.optionvalue];
                                         case "number":
                                             return [optionId, Number(optionElement.dataset.optionvalue)];
+                                        default:
+                                            throw new Error(`Unknown option value type ${optionValueType as string}.`);
                                     }
                                 }
                             )
@@ -359,7 +374,7 @@ export function DBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>
 export default async function showDBKeyCreationDialog<O extends DBKeyCreationPromptOptionItemType>(
     options: ShowDBKeyCreationDialogOptions<O>
 ): Promise<ShowDBKeyCreationDialogResult<O>> {
-    return new Promise((resolve: (value: ShowDBKeyCreationDialogResult<O>) => void): void => {
+    return await new Promise((resolve: (value: ShowDBKeyCreationDialogResult<O>) => void): void => {
         const container: HTMLDivElement = document.createElement("div");
         container.style.position = "fixed";
         container.style.zIndex = "1200000";

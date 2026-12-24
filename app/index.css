@@ -88,6 +88,16 @@ img {
 }
 
 @font-face {
+    font-family: "Minecraft-Seven-v2B";
+    src: url("/resources/fonts/MinecraftSevenv2B-Regular.otf");
+    unicode-range:
+        U+000D, U+0020-007E, U+00A0-00B4, U+00B6-00BB, U+00BF-0148, U+014A-017E, U+0192, U+01FC-01FF, U+0218-021B, U+0237, U+02C6-02C9, U+02D8-02DD,
+        U+0384-0386, U+0388-038A, U+038C, U+038E-03A1, U+03A3-03CE, U+0400-045F, U+0490-0491, U+1E02-1E03, U+1E0A-1E0B, U+1E1E-1E1F, U+1E22-1E23, U+1E30-1E31,
+        U+1E40-1E41, U+1E56-1E57, U+1E60-1E61, U+1E6A-1E6B, U+1E80-1E85, U+1E9E, U+1EF2-1EF3, U+2013-2015, U+2018-201A, U+201C-201E, U+2020-2022, U+2026,
+        U+2030, U+2039-203A, U+2044, U+2074, U+20AC, U+2122, U+2126, U+2206, U+220F, U+2211-2212, U+221E, U+25CA, U+F6C3, U+F8FF, U+FB01-FB02;
+}
+
+@font-face {
     font-family: "Minecraft-Seven-v4";
     src: url("/resources/fonts/Minecraft-Seven-v4-c1725.ttf");
     unicode-range:
@@ -202,7 +212,9 @@ img {
     --tabbed-selector-option-button-selected-pressed-text-color: hsl(0, 0%, 100%);
     --table-bg-color: hsl(0, 0%, 20%);
     --table-header-bg-color: hsl(0, 0%, 30%);
-    --table-header-text-color: var(--text-color);
+    --table-header-text-color: var(--text-color); /* TODO: Not yet used. */
+    --table-footer-bg-color: hsl(0, 0%, 20%);
+    --table-footer-text-color: var(--text-color); /* TODO: Not yet used. */
     --table-outline-color: hsl(0, 0%, 40%);
     --generic-button-bg-color: hsl(0, 0%, 30%);
     --generic-button-text-color: hsl(0, 0%, 100%);
@@ -216,6 +228,9 @@ img {
     --generic-button-selected-hover-text-color: hsl(0, 0%, 100%);
     --generic-button-selected-pressed-bg-color: hsl(0, 0%, 60%);
     --generic-button-selected-pressed-text-color: hsl(0, 0%, 100%);
+    --text-box-1-bg-color: hsl(0, 0%, 13%);
+    --text-box-1-border-color: hsl(0, 0%, 25%);
+    --text-box-1-text-color: var(--text-color);
 }
 
 .light_theme {
@@ -235,6 +250,7 @@ img {
     --alternating-bg-color-2: hsl(0, 0%, 88%);
     --alternating-bg-hover-color: hsl(0, 0%, 85%);
     --alternating-bg-selected-color: hsl(180, 100%, 70%);
+    --alternating-bg-selected-hover-color: hsl(180, 100%, 60%);
     --alternating-bg-image: url("resource://images/backgrounds/alternating_1_light.png");
     --widget-overlay-bg-color: hsl(0, 0%, 65%);
     --widget-overlay-text-color: hsl(0, 0%, 0%);
@@ -252,7 +268,9 @@ img {
     --tabbed-selector-option-button-selected-pressed-text-color: hsl(0, 0%, 0%);
     --table-bg-color: hsl(0, 0%, 80%);
     --table-header-bg-color: hsl(0, 0%, 70%);
-    --table-header-text-color: var(--text-color);
+    --table-header-text-color: var(--text-color); /* TODO: Not yet used. */
+    --table-footer-bg-color: hsl(0, 0%, 80%);
+    --table-footer-text-color: var(--text-color); /* TODO: Not yet used. */
     --table-outline-color: hsl(0, 0%, 60%);
     --generic-button-bg-color: hsl(0, 0%, 70%);
     --generic-button-text-color: hsl(0, 0%, 0%);
@@ -266,6 +284,9 @@ img {
     --generic-button-selected-hover-text-color: hsl(0, 0%, 0%);
     --generic-button-selected-pressed-bg-color: hsl(0, 0%, 100%);
     --generic-button-selected-pressed-text-color: hsl(0, 0%, 0%);
+    --text-box-1-bg-color: hsl(0, 0%, 87%);
+    --text-box-1-border-color: hsl(0, 0%, 65%);
+    --text-box-1-text-color: var(--text-color);
 }
 
 only_visible_dark_theme {
@@ -366,6 +387,31 @@ thead {
     background-color: var(--table-header-bg-color);
 }
 
+tfoot {
+    background-color: var(--table-footer-bg-color);
+    position: relative;
+    border-top: 3px solid var(--table-outline-color);
+}
+
+tfoot::before {
+    content: "";
+    position: absolute;
+    top: -5px;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(
+        to bottom,
+        var(--table-outline-color) 0,
+        var(--table-outline-color) 1px,
+        var(--table-bg-color) 1px,
+        var(--table-bg-color) 2px,
+        var(--table-outline-color) 2px,
+        var(--table-outline-color) 3px
+    );
+    pointer-events: none;
+}
+
 tr:not(:last-of-type) {
     border-bottom: 1px solid var(--table-outline-color);
 }
@@ -439,6 +485,26 @@ page_background[theme_color_bg] {
     backdrop-filter: blur(5px);
 }
 
+.fullscreen-drop-overlay {
+    z-index: 9999999;
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    width: 100vw;
+    background-color: rgba(0, 0, 0, 0.5);
+    align-content: center;
+    text-align: center;
+}
+
+.fullscreen-drop-overlay:not(.has-multiple) .drop-overlay-message-plural {
+    display: none;
+}
+
+.fullscreen-drop-overlay > * {
+    pointer-events: none;
+}
+
 .collapsible-section:not(.open) > .collapsible-section-button > button {
     & .collapsible-section-closed-icon {
         display: inline-block;
@@ -483,8 +549,33 @@ page_background[theme_color_bg] {
     }
 }
 
-.sidebar_button:hover {
+.sidebar_button:hover,
+.sidebar_button:focus-visible {
     background-color: #fff5;
+    /* & > img {
+        opacity: 1;
+    } */
+}
+
+.sidebar_button.active-sub-tab {
+    background-color: #0f82;
+    /* & > img {
+        opacity: 1;
+    } */
+    &::before {
+        content: "";
+        border-left: 2px solid #bbbbbb;
+        width: calc(100% - 1px);
+        height: 48px;
+        position: absolute;
+        top: 0px;
+        left: 0px;
+    }
+}
+
+.sidebar_button.active-sub-tab:hover,
+.sidebar_button.active-sub-tab:focus-visible {
+    background-color: #98f0ca55;
     /* & > img {
         opacity: 1;
     } */
@@ -506,7 +597,8 @@ page_background[theme_color_bg] {
     }
 }
 
-.sidebar_button.active:hover {
+.sidebar_button.active:hover,
+.sidebar_button.active:focus-visible {
     background-color: #8fc5;
     /* & > img {
         opacity: 1;
@@ -720,7 +812,10 @@ ul.horizontal-nav.tab-bar {
 
     & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) a:hover:not(.active),
     & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:hover .navbar-dropbtn,
-    & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:hover .navbar-dropdown-content a:hover {
+    & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:hover .navbar-dropdown-content a:hover,
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) a:focus-visible:not(.active),
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) .navbar-dropdown:focus-visible .navbar-dropbtn,
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) .navbar-dropdown:focus-visible .navbar-dropdown-content a:focus-visible {
         background-repeat: no-repeat;
         background-position: top, left, right, bottom, center;
         background-size:
@@ -743,7 +838,10 @@ ul.horizontal-nav.tab-bar {
 
     & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) a:not(:hover):not(.active),
     & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:not(:hover) .navbar-dropbtn,
-    & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:hover .navbar-dropdown-content a:hover {
+    & > li:not(:has(.closebtn:hover)):not(:has(.closebtn:active)) .navbar-dropdown:hover .navbar-dropdown-content a:hover,
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) a:not(:focus-visible):not(.active),
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) .navbar-dropdown:not(:focus-visible) .navbar-dropbtn,
+    & > li:not(:has(.closebtn:focus-visible)):not(:has(.closebtn:active)) .navbar-dropdown:focus-visible .navbar-dropdown-content a:focus-visible {
         & > [name="cv"] {
             display: block;
         }
@@ -917,7 +1015,8 @@ body.overlay_page_visible .possible_scroll_y {
     vertical-align: 5%;
 }
 
-.settings_button:hover {
+.settings_button:hover,
+.settings_button:focus-visible {
     background-image: url("/resources/images/ui/glyphs/settings_glyph_color_2x_hover.png");
 }
 
@@ -1020,7 +1119,16 @@ body.overlay_page_visible .possible_scroll_y {
 }
 
 #page-overlay-container:not(:has(*)) {
-    display: none;
+    display: none !important;
+}
+
+#drop-overlays:not(:has(*)) {
+    display: none !important;
+}
+
+#world-selector-container,
+.fix-scroll-lag {
+    touch-action: pan-x pan-y;
 }
 
 .offscreen {
@@ -1048,7 +1156,8 @@ body.overlay_page_visible .possible_scroll_y {
     color: #00ff88ff;
 }
 
-.emerald-green-link:hover {
+.emerald-green-link:hover,
+.emerald-green-link:focus-visible {
     color: hsl(152, 100%, 75%);
 }
 
@@ -1056,7 +1165,12 @@ body.overlay_page_visible .possible_scroll_y {
     color: hsl(152, 100%, 37.5%);
 }
 
-.text-box-popup-help-info-label:hover {
+.fill-available-when-contains-loading-screen:has(> :nth-child(1).loading-screen-contents):not(:has(> :nth-child(2))) {
+    height: -webkit-fill-available;
+}
+
+.text-box-popup-help-info-label:hover,
+.text-box-popup-help-info-label:focus-visible {
     cursor: help;
     text-decoration: underline;
 }
@@ -1066,7 +1180,8 @@ div:has(> .text-box-popup-help-info-label) > div.popup-container {
     opacity: 0;
     z-index: 1000;
 }
-div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
+div:has(> .text-box-popup-help-info-label:hover) > div.popup-container,
+div:has(> .text-box-popup-help-info-label:focus-visible) > div.popup-container {
     display: block;
     transition: opacity 0.1s ease 0.5s;
     opacity: 1;
@@ -1078,7 +1193,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     margin: -2px;
 }
 
-.closebtn:hover:not(:active) {
+.closebtn:hover:not(:active),
+.closebtn:focus-visible:not(:active) {
     background-color: #f44336;
     color: white;
 }
@@ -1094,7 +1210,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     margin: -2px;
 }
 
-.unpinbtn:hover:not(:active) {
+.unpinbtn:hover:not(:active),
+.unpinbtn:focus-visible:not(:active) {
     background-color: hsl(64, 90%, 58%);
 }
 
@@ -1106,7 +1223,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     background-color: attr(data-bg-color type(<color>));
 }
 
-[data-hover-bg-color]:hover {
+[data-hover-bg-color]:hover,
+[data-hover-bg-color]:focus-visible {
     background-color: attr(data-hover-bg-color type(<color>));
 }
 
@@ -1116,6 +1234,7 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     align-items: center;
     padding: 5px;
     gap: 5px;
+    overflow: auto;
     /* background-color: var(--widget-overlay-bar-bg-color); */ /* TO-DO */
 }
 
@@ -1192,7 +1311,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     color: var(--tabbed-selector-option-button-pressed-text-color);
 }
 
-.tabbed-selector > button:hover:not(:active) {
+.tabbed-selector > button:hover:not(:active),
+.tabbed-selector > button:focus-visible:not(:active) {
     background-color: var(--tabbed-selector-option-button-hover-bg-color);
     color: var(--tabbed-selector-option-button-hover-text-color);
 }
@@ -1211,7 +1331,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     color: var(--tabbed-selector-option-button-selected-pressed-text-color);
 }
 
-.tabbed-selector.radio-tabbed-selector > button.selected:hover:not(:active) {
+.tabbed-selector.radio-tabbed-selector > button.selected:hover:not(:active),
+.tabbed-selector.radio-tabbed-selector > button.selected:focus-visible:not(:active) {
     background-color: var(--tabbed-selector-option-button-selected-hover-bg-color);
     color: var(--tabbed-selector-option-button-selected-hover-text-color);
 }
@@ -1279,7 +1400,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     display: block;
 }
 
-.search-controls-container > button:hover:not(:active) {
+.search-controls-container > button:hover:not(:active),
+.search-controls-container > button:focus-visible:not(:active) {
     background-color: #8884;
 }
 
@@ -1332,7 +1454,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     color: var(--generic-button-pressed-text-color);
 }
 
-.funTabButton:not(:disabled):hover:not(:active) {
+.funTabButton:not(:disabled):hover:not(:active),
+.funTabButton:not(:disabled):focus-visible:not(:active) {
     background-color: var(--generic-button-hover-bg-color);
     color: var(--generic-button-hover-text-color);
 }
@@ -1347,7 +1470,8 @@ div:has(> .text-box-popup-help-info-label:hover) > div.popup-container {
     color: var(--generic-button-selected-pressed-text-color);
 }
 
-.funTabButton:not(:disabled).selected:hover:not(:active) {
+.funTabButton:not(:disabled).selected:hover:not(:active),
+.funTabButton:not(:disabled).selected:focus-visible:not(:active) {
     background-color: var(--generic-button-selected-hover-bg-color);
     color: var(--generic-button-selected-hover-text-color);
 }
@@ -1420,7 +1544,13 @@ select.search-mode-dropdown option:not(:disabled):active {
 .genericRoundButtonR:not(:disabled):hover:not(:active),
 .genericRoundButtonH:not(:disabled):hover:not(:active),
 .genericRoundButtonHR:not(:disabled):hover:not(:active),
-select.search-mode-dropdown option:not(:disabled):hover:not(:active) {
+select.search-mode-dropdown option:not(:disabled):hover:not(:active),
+.integrationsTabIntegrationButton:not(:disabled):focus-visible:not(:active),
+.genericRoundButton:not(:disabled):focus-visible:not(:active),
+.genericRoundButtonR:not(:disabled):focus-visible:not(:active),
+.genericRoundButtonH:not(:disabled):focus-visible:not(:active),
+.genericRoundButtonHR:not(:disabled):focus-visible:not(:active),
+select.search-mode-dropdown option:not(:disabled):focus-visible:not(:active) {
     background-color: var(--generic-button-hover-bg-color);
     color: var(--generic-button-hover-text-color);
 }
@@ -1450,7 +1580,13 @@ select.search-mode-dropdown option:not(:disabled):checked:active {
 .genericRoundButtonR:not(:disabled).selected:hover:not(:active),
 .genericRoundButtonH:not(:disabled).selected:hover:not(:active),
 .genericRoundButtonHR:not(:disabled).selected:hover:not(:active),
-select.search-mode-dropdown option:not(:disabled):checked:hover:not(:active) {
+select.search-mode-dropdown option:not(:disabled):checked:hover:not(:active),
+.integrationsTabIntegrationButton:not(:disabled).selected:focus-visible:not(:active),
+.genericRoundButton:not(:disabled).selected:focus-visible:not(:active),
+.genericRoundButtonR:not(:disabled).selected:focus-visible:not(:active),
+.genericRoundButtonH:not(:disabled).selected:focus-visible:not(:active),
+.genericRoundButtonHR:not(:disabled).selected:focus-visible:not(:active),
+select.search-mode-dropdown option:not(:disabled):checked:focus-visible:not(:active) {
     background-color: var(--generic-button-selected-hover-bg-color);
     color: var(--generic-button-selected-hover-text-color);
 }
@@ -1558,6 +1694,34 @@ select.search-mode-dropdown:open::picker-icon {
     flex-direction: column;
 }
 
+.dialog-text-box {
+    background-color: var(--text-box-1-bg-color);
+    color: var(--text-box-1-text-color);
+    border: 1px solid var(--text-box-1-border-color);
+    border-radius: 5px;
+    padding: 5px;
+}
+
+.dialog-text-box:hover {
+    border: 1px solid hsl(152, 100%, 30%);
+}
+
+.dialog-text-box:focus {
+    border: 1px solid #0f8;
+}
+
+.dialog-text-box:focus:hover {
+    border: 1px solid hsl(152, 100%, 70%);
+}
+
+.dialog-text-box:active {
+    border: 1px solid hsl(152, 100%, 70%);
+}
+
+.dialog-text-box:active:hover {
+    border: 1px solid hsl(152, 100%, 80%);
+}
+
 .szh-menu-container {
     cursor: auto;
 }
@@ -1570,6 +1734,157 @@ select.search-mode-dropdown:open::picker-icon {
     text-align: right;
 }
 
+.mainMenuAppInfoSidebarBottomButton {
+    padding: 5px;
+    /* background-color: #87ceeb44; */
+    background-color: #87ceeb00;
+    color: var(--text-color);
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    cursor: pointer;
+
+    -webkit-user-select: none;
+    /* Safari */
+    -ms-user-select: none;
+    -moz-user-select: none;
+    /* IE 10 and IE 11 */
+    user-select: none;
+    /* Standard syntax */
+    -webkit-user-drag: none;
+}
+
+.mainMenuAppInfoSidebarBottomButton:not(:disabled):active {
+    /* background-color: #87ceeb88; */
+    background-color: #87ceeb44;
+}
+
+.mainMenuAppInfoSidebarBottomButton:not(:disabled):hover:not(:active),
+.mainMenuAppInfoSidebarBottomButton:not(:disabled):focus-visible:not(:active) {
+    /* background-color: #87ceeb66; */
+    background-color: #87ceeb22;
+}
+
+.mainMenuAppInfoSidebarBottomButton:disabled {
+    filter: contrast(0.5) brightness(0.5);
+    cursor: not-allowed;
+}
+
+.mainMenuAppInfoNavbarRightButton {
+    padding: 0;
+    /* background-color: #87ceeb44; */
+    background-color: #87ceeb00;
+    color: var(--text-color);
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    cursor: pointer;
+
+    -webkit-user-select: none;
+    /* Safari */
+    -ms-user-select: none;
+    -moz-user-select: none;
+    /* IE 10 and IE 11 */
+    user-select: none;
+    /* Standard syntax */
+    -webkit-user-drag: none;
+}
+
+.mainMenuAppInfoNavbarRightButton:not(:disabled):active {
+    /* background-color: #87ceeb88; */
+    background-color: #87ceeb44;
+}
+
+.mainMenuAppInfoNavbarRightButton:not(:disabled):hover:not(:active),
+.mainMenuAppInfoNavbarRightButton:not(:disabled):focus-visible:not(:active) {
+    /* background-color: #87ceeb66; */
+    background-color: #87ceeb22;
+}
+
+.mainMenuAppInfoNavbarRightButton:disabled {
+    filter: contrast(0.5) brightness(0.5);
+    cursor: not-allowed;
+}
+
+.reloadWorldListButton:hover,
+.reloadWorldListButton:focus-visible {
+    filter: brightness(1.2);
+}
+.reloadWorldListButton:active {
+    filter: brightness(1.4);
+}
+.reloadWorldListButton[data-disabled] {
+    filter: brightness(0.75) contrast(0.75);
+}
+.reloadWorldListButton.error {
+    animation: reload-world-list-button-error-tint 0.4s linear 2;
+}
+
+@keyframes reload-world-list-button-error-tint {
+    0% {
+        filter: sepia(100%) saturate(3000%) brightness(70%) hue-rotate(325deg);
+        -webkit-animation-timing-function: steps(1, end);
+        -moz-animation-timing-function: steps(1, end);
+        -ms-animation-timing-function: steps(1, end);
+        -o-animation-timing-function: steps(1, end);
+        animation-timing-function: steps(1, end);
+    }
+    50% {
+        filter: none;
+        -webkit-animation-timing-function: steps(1, end);
+        -moz-animation-timing-function: steps(1, end);
+        -ms-animation-timing-function: steps(1, end);
+        -o-animation-timing-function: steps(1, end);
+        animation-timing-function: steps(1, end);
+    }
+}
+
 .add-tab-popup-menu {
     z-index: 100;
+}
+
+/**/ /* TODO: This is a work in progress. */
+/**/ /* TODO: Add proper light/dark theme support. */
+/**/ /* TODO: Add hover/active/hover+active/disabled states. */
+.page-navigation#TEMP#TEMPORARILY_DISABLED > button {
+    /* REVIEW: Figure out whether it is better with 10% or 20%. 20% seems to look better for the 3D border, and 10% seems to look better for the 2D border. */
+    background-color: hsl(0, 0%, 10%);
+    /* border: 1px solid hsl(0, 0%, 50%); */ /* REVIEW: Figure out whether it is better with or without this. */
+    border-radius: 5px; /* REVIEW: Figure out whether it is better with or without this. */
+    color: white;
+    border-color: hsl(0, 0%, 40%);
+}
+
+/**/ /* TODO: This is a work in progress. */
+/**/ /* TODO: Add proper light/dark theme support. */
+/**/ /* TODO: Add hover/active/hover+active/disabled states. */
+.page-navigation#TEMP#TEMPORARILY_DISABLED > div > input {
+    /* REVIEW: Figure out whether it is better with 10% or 20%. 20% seems to look better for the 3D border, and 10% seems to look better for the 2D border. */
+    background-color: hsl(0, 0%, 10%);
+    /* border: 1px solid hsl(0, 0%, 50%); */ /* REVIEW: Figure out whether it is better with or without this. */
+    border-radius: 5px; /* REVIEW: Figure out whether it is better with or without this. */
+    color: white;
+    border-color: hsl(0, 0%, 40%);
+}
+
+/* TODO: Use this for hiding the main left sidebar nav of the app, when I go to implement that. */
+@media (max-width: 762px) {
+    #left_sidebar:not(.active-nav),
+    #settings_left_sidebar:not(.active-nav) {
+        display: none !important;
+    }
+    #main-menu-app-info-sidebar {
+        display: none !important;
+    }
+    #world-selector-container {
+        margin-top: 50px;
+    }
+}
+@media not (max-width: 762px) {
+    #app-show-left-sidebar-button {
+        display: none !important;
+    }
+    #main-menu-app-info-navbar {
+        display: none !important;
+    }
 }

@@ -1,7 +1,6 @@
 import { Editor, type Monaco } from "@monaco-editor/react";
-import { prettyPrintSNBT, prismarineToSNBT, type DBEntryContentType } from "mcbe-leveldb";
+import { fromJSONSafePrismarineNBT, prismarineToSNBT, toJSONSafePrismarineNBT, type JSONSafePrismarineNBT, type MCEntryContentType } from "mcbe-leveldb";
 import * as monaco from "monaco-editor";
-import type { IMarkdownString } from "monaco-editor";
 import type { JSX } from "preact";
 import { LoadingScreenContents } from "../app";
 import { useRef } from "preact/compat";
@@ -16,7 +15,7 @@ export interface PrismarineNBTEditorProps {
      */
     tab?: TabManagerSubTab | undefined;
     dataStorageObject: GenericDataStorageObject;
-    contentType?: DBEntryContentType;
+    contentType?: MCEntryContentType;
     /**
      * A callback function that is called when a value is changed in the editor.
      *
@@ -66,8 +65,9 @@ export interface PrismarineNBTEditorProps {
  */
 export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JSX.Element {
     if (props.dataStorageObject?.dataType === "JSON") return <p style="color: red;">JSON is not supported.</p>;
+    if (props.dataStorageObject?.dataType === "JSONC") return <p style="color: red;">JSONC is not supported.</p>;
     const editorRef = useRef<typeof Editor>(null);
-    let currentEditor: monaco.editor.IStandaloneCodeEditor | undefined = undefined;
+    let currentEditor: monaco.editor.IStandaloneCodeEditor | undefined;
     function handleEditorDidMount(editor: monaco.editor.IStandaloneCodeEditor, monaco: Monaco): void {
         currentEditor = editor;
         // editor.getid
@@ -117,7 +117,7 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
     let editorValue: string | undefined;
     let lastChangeTime: number = Date.now() - 1000;
     let lastChangeStartTime: number = Date.now() - 1000;
-    function handleEditorValueChanged(value: string | undefined, ev: monaco.editor.IModelContentChangedEvent): void {
+    function handleEditorValueChanged(value: string | undefined, _ev: monaco.editor.IModelContentChangedEvent): void {
         if (value === undefined || !dataLoaded) return;
         const currentChangeTime: number = Date.now();
         editorValue = value;
@@ -129,20 +129,26 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
                 lastChangeTime = Date.now();
                 try {
                     if (props.dataStorageObject.dataType === "NBTCompound") {
-                        const v = JSON.parse(editorValue);
+                        const v: NBT.Compound = fromJSONSafePrismarineNBT({
+                            type: "compound",
+                            value: JSON.parse(editorValue) as JSONSafePrismarineNBT.Compound["value"],
+                        });
                         prismarineToSNBT(v);
-                        props.dataStorageObject.data.value = v;
+                        props.dataStorageObject.data.value = v.value;
                     } else if (props.dataStorageObject.dataType === "NBT") {
-                        const v = JSON.parse(editorValue);
+                        const v: NBT.Compound = fromJSONSafePrismarineNBT({
+                            type: "compound",
+                            value: JSON.parse(editorValue) as JSONSafePrismarineNBT.NBT["value"],
+                        });
                         prismarineToSNBT(v);
-                        (props.dataStorageObject.data.parsed as NBT.NBT)!.value = v;
+                        props.dataStorageObject.data.parsed.value = v.value;
                     }
 
                     const model = currentEditor?.getModel();
                     if (model) {
                         props.dataStorageObject.lastEditedInModel = model.id;
                         props.dataStorageObject.lastSavedDataObjectForModel ??= new Map();
-                        props.dataStorageObject.lastSavedDataObjectForModel.set(model.id, new WeakRef(props.dataStorageObject.data));
+                        props.dataStorageObject.lastSavedDataObjectForModel.set(model.id, new WeakRef(props.dataStorageObject.data as object));
                     }
                     props.onValueChange?.(props.dataStorageObject, { newValue: value, type: "changeContents" });
                 } catch (e) {
@@ -154,20 +160,26 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
             lastChangeTime = currentChangeTime;
             try {
                 if (props.dataStorageObject.dataType === "NBTCompound") {
-                    const v = JSON.parse(editorValue);
+                    const v: NBT.Compound = fromJSONSafePrismarineNBT({
+                        type: "compound",
+                        value: JSON.parse(editorValue) as JSONSafePrismarineNBT.Compound["value"],
+                    });
                     prismarineToSNBT(v);
-                    props.dataStorageObject.data.value = v;
+                    props.dataStorageObject.data.value = v.value;
                 } else if (props.dataStorageObject.dataType === "NBT") {
-                    const v = JSON.parse(editorValue);
+                    const v: NBT.Compound = fromJSONSafePrismarineNBT({
+                        type: "compound",
+                        value: JSON.parse(editorValue) as JSONSafePrismarineNBT.NBT["value"],
+                    });
                     prismarineToSNBT(v);
-                    (props.dataStorageObject.data.parsed as NBT.NBT)!.value = v;
+                    props.dataStorageObject.data.parsed.value = v.value;
                 }
 
                 const model = currentEditor?.getModel();
                 if (model) {
                     props.dataStorageObject.lastEditedInModel = model.id;
                     props.dataStorageObject.lastSavedDataObjectForModel ??= new Map();
-                    props.dataStorageObject.lastSavedDataObjectForModel.set(model.id, new WeakRef(props.dataStorageObject.data));
+                    props.dataStorageObject.lastSavedDataObjectForModel.set(model.id, new WeakRef(props.dataStorageObject.data as object));
                 }
                 props.onValueChange?.(props.dataStorageObject, { newValue: value, type: "changeContents" });
             } catch (e) {
@@ -176,13 +188,34 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
         }
     }
     let dataLoaded: boolean = props.dataStorageObject?.data !== undefined;
-    const editorParams = new URLSearchParams({ contentType: props.contentType ?? "Unknown" });
+    const editorParams = new URLSearchParams({
+        contentType:
+            (props.contentType ?? "Unknown") === "Unknown" ?
+                props.tab?.target.type === "ChunksDatEntry" ?
+                    "ChunksDatEntry"
+                :   "Unknown"
+            :   props.contentType!,
+    });
     let startingEditorValue: string | undefined =
         dataLoaded ?
-            JSON.stringify(
-                props.dataStorageObject.data.type === "compound" ? props.dataStorageObject.data.value : props.dataStorageObject.data.parsed.value,
+            // This is using JSONB.stringify instead of JSON.stringify in order to serialize -0 as -0 instead of 0.
+            JSONB.stringify(
+                props.dataStorageObject.dataType === "NBTCompound" ? toJSONSafePrismarineNBT(props.dataStorageObject.data).value
+                : props.dataStorageObject.dataType === "NBT" ? toJSONSafePrismarineNBT(props.dataStorageObject.data.parsed).value
+                : props.dataStorageObject.data,
                 null,
-                4
+                4,
+                {
+                    bigint: false,
+                    undefined: false,
+                    Infinity: false,
+                    NegativeInfinity: false,
+                    NaN: false,
+                    get: false,
+                    set: false,
+                    function: false,
+                    class: false,
+                }
             )
         :   "Data is not loaded.";
     return (
@@ -201,7 +234,7 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
             // }}
             onMount={handleEditorDidMount}
             options={{
-                readOnly: props.readonly || !dataLoaded,
+                readOnly: !!props.readonly || !dataLoaded,
                 readOnlyMessage:
                     props.readonly ? props.readonlyMessage!
                     : !dataLoaded ? { value: "Data is not loaded." }
@@ -219,11 +252,29 @@ export default function PrismarineNBTEditor(props: PrismarineNBTEditorProps): JS
                 props.path ?
                     (props.path.includes("/ContentType:") ? props.path
                     : props.path.includes("?") ?
-                        props.path.split("?")[0] + `/ContentType:${props.contentType ?? "Unknown"}` + props.path.split("?").slice(1).join("")
-                    :   props.path + `/ContentType:${props.contentType ?? "Unknown"}`) +
+                        `${props.path.split("?")[0]}/ContentType:${
+                            (props.contentType ?? "Unknown") === "Unknown" ?
+                                props.tab?.target.type === "ChunksDatEntry" ?
+                                    "ChunksDatEntry"
+                                :   "Unknown"
+                            :   props.contentType!
+                        }${props.path.split("?").slice(1).join("")}`
+                    :   `${props.path}/ContentType:${
+                            (props.contentType ?? "Unknown") === "Unknown" ?
+                                props.tab?.target.type === "ChunksDatEntry" ?
+                                    "ChunksDatEntry"
+                                :   "Unknown"
+                            :   props.contentType!
+                        }`) +
                     (props.path.includes("?") ? "&?" : "?") +
                     editorParams.toString()
-                :   `unlinked-editor://${Date.now()}/ContentType:${props.contentType ?? "Unknown"}?${editorParams.toString()}`
+                :   `unlinked-editor://${Date.now()}/ContentType:${
+                        (props.contentType ?? "Unknown") === "Unknown" ?
+                            props.tab?.target.type === "ChunksDatEntry" ?
+                                "ChunksDatEntry"
+                            :   "Unknown"
+                        :   props.contentType!
+                    }?${editorParams.toString()}`
             }
             ref={editorRef}
         />

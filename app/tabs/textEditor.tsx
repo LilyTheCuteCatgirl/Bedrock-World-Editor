@@ -1,22 +1,28 @@
 import type { JSX, RefObject } from "preact";
-import _React, { render, useRef } from "preact/compat";
-import TreeEditor from "../components/TreeEditor";
-import { entryContentTypeToFormatMap, getKeyDisplayName, type EntryContentTypeFormatData } from "mcbe-leveldb";
-import NBT from "prismarine-nbt";
-import { readFileSync } from "node:fs";
-import path from "node:path";
+import _React, { render, useEffect, useLayoutEffect, useRef } from "preact/compat";
+import { entryContentTypeToFormatMap, type EntryContentTypeFormatData } from "mcbe-leveldb";
 import { LoadingScreenContents } from "../app";
 import TextEditor from "../components/TextEditor";
-import PrismarineNBTEditor from "../components/PrismarineNBTEditor";
 import EditorWidgetOverlayBar, { type EditorWidgetOverlayBarWidgetRegistry } from "../components/EditorWidgetOverlayBar";
-import { MapEditor } from "../components/MapEditor";
+import { stringifyError } from "../../src/utils/miscUtils";
+import { EditorRenderFailureNotice } from "../components/failureNotices";
 
+/**
+ * Props for the {@link TextEditorTab} component.
+ */
 export interface TextEditorTabProps {
     tab: TabManagerSubTab;
 }
 
 // TODO: Add an option to edit the data in raw mode.
+// TODO: Add the update data loading failure notices.
 
+/**
+ * The text editor tab.
+ *
+ * @param props The props for the component.
+ * @returns The JSX element.
+ */
 export default function TextEditorTab(props: TextEditorTabProps): JSX.SpecificElement<"div"> {
     const containerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
     const viewOptionsRefs = {
@@ -24,26 +30,38 @@ export default function TextEditorTab(props: TextEditorTabProps): JSX.SpecificEl
         viewOptionsTabbedSelector: useRef<HTMLDivElement>(null),
     };
     const widgetRegistryRef: RefObject<EditorWidgetOverlayBarWidgetRegistry> = useRef<EditorWidgetOverlayBarWidgetRegistry>(null);
+    void viewOptionsRefs; // TEMP
+    void widgetRegistryRef; // TEMP
+    void EditorWidgetOverlayBar; // TEMP
     function fakeAssertIsValidOptionsType(
         options: typeof props.tab.currentState.options
-    ): asserts options is Extract<typeof props.tab.currentState.options, { viewMode?: any }> {}
+    ): asserts options is Extract<typeof props.tab.currentState.options, { viewMode?: any }> {
+        void options;
+    }
     const asyncMode: boolean = !props.tab.currentState.options.dataStorageObject;
     fakeAssertIsValidOptionsType(props.tab.currentState.options);
     props.tab.currentState.options.viewMode ??= "map";
     if (!props.tab.currentState.options.dataStorageObject) {
-        const format: EntryContentTypeFormatData = entryContentTypeToFormatMap[props.tab.contentType] as EntryContentTypeFormatData;
+        const format: EntryContentTypeFormatData = props.tab.formatData ?? (entryContentTypeToFormatMap[props.tab.contentType] as EntryContentTypeFormatData);
         async function loadData(): Promise<void> {
             formatTypeSwitch: switch (format.type) {
                 case "ASCII":
                 case "UTF-8":
-                case "binaryPlainText": {
+                case "binaryPlainText":
+                case "JSON": /* TEMP */
+                case "JSONC": /* TEMP */ {
                     await props.tab.loadData();
-                    if (props.tab.currentState.options.dataStorageObject)
+                    if (props.tab.currentState.options.dataStorageObject) {
                         props.tab.currentState.options.dataStorageObject.treeEditor = { scrollTop: 0, expansionData: {} };
+                    }
                     break;
                 }
                 case "custom": {
                     switch (format.resultType) {
+                        case "JSONNBT":
+                        case "SNBT":
+                        case "buffer":
+                        case "unknown":
                         default:
                             throw new TypeError(
                                 `The content type "${props.tab.contentType}" is not supported in the text editor. (format type: ${format.type}, result type: ${format.resultType})`
@@ -52,6 +70,12 @@ export default function TextEditorTab(props: TextEditorTabProps): JSX.SpecificEl
                             break formatTypeSwitch;
                     }
                 }
+                case "NBT":
+                case "SNBT":
+                case "binary":
+                case "hex":
+                case "int":
+                case "unknown":
                 default:
                     throw new TypeError(`The content type "${props.tab.contentType}" is not supported in the text editor. (format type: ${format.type})`);
             }
@@ -60,30 +84,46 @@ export default function TextEditorTab(props: TextEditorTabProps): JSX.SpecificEl
             (): void => {
                 reloadContents();
             },
-            (reason: any): void => {
+            (reason: unknown): void => {
                 if (containerRef.current) {
                     const errorElement: HTMLDivElement = document.createElement("div");
                     errorElement.style.color = "red";
                     errorElement.style.fontFamily = "monospace";
                     errorElement.style.whiteSpace = "pre";
-                    errorElement.textContent =
-                        reason instanceof Error ?
-                            reason.stack?.startsWith(reason.toString()) ?
-                                reason.stack
-                            :   reason.toString() + reason.stack
-                        :   reason;
+                    errorElement.textContent = stringifyError(reason);
                     containerRef.current.replaceChildren("Failed to load data:", errorElement);
                 }
                 console.error(reason);
             }
         );
     }
+    if (!asyncMode && props.tab.currentState.options.dataStorageObject) {
+        useLayoutEffect((): void => {
+            if (!containerRef.current) return;
+            fakeAssertIsValidOptionsType(props.tab.currentState.options);
+            try {
+                render(<Contents props={props} options={props.tab.currentState.options} />, containerRef.current);
+            } catch (e) {
+                reportError(e);
+                render(<EditorRenderFailureNotice reason={e} viewMode={props.tab.currentState.options.viewMode} />, containerRef.current);
+            }
+        });
+    }
+    useEffect((): (() => void) => {
+        return (): void => {
+            if (containerRef.current) render(null, containerRef.current);
+        };
+    });
     function reloadContents(): void {
         if (!containerRef.current) return;
         fakeAssertIsValidOptionsType(props.tab.currentState.options);
-        // const tempElement: HTMLDivElement = document.createElement("div");
-        render(<Contents props={props} options={props.tab.currentState.options} />, containerRef.current /* tempElement */);
-        // containerRef.current.replaceChildren(...tempElement.children);
+        render(null, containerRef.current);
+        try {
+            render(<Contents props={props} options={props.tab.currentState.options} />, containerRef.current);
+        } catch (e) {
+            reportError(e);
+            render(<EditorRenderFailureNotice reason={e} viewMode={props.tab.currentState.options.viewMode} />, containerRef.current);
+        }
     }
     function Contents(props: {
         props: TextEditorTabProps;
@@ -94,27 +134,20 @@ export default function TextEditorTab(props: TextEditorTabProps): JSX.SpecificEl
                 dataStorageObject={props.props.tab.currentState.options.dataStorageObject!}
                 onValueChange={(): undefined => {
                     props.props.tab.hasUnsavedChanges = true;
-                    if (props.props.tab.target.type === "LevelDBEntry") {
-                        props.props.tab.parentTab.setLevelDBIsModified();
-                    } else {
-                        props.props.tab.parentTab.setFileAsModified(props.props.tab.target.path);
-                    }
                 }}
                 readonly={props.props.tab.readonly}
                 path={`tab://${props.props.tab.parentTab.id}/${props.props.tab.id}/text`}
                 contentType={props.options.type}
                 triggerSave={(): void => {
-                    props.props.tab.parentTab.save();
+                    void props.props.tab.parentTab.save();
                 }}
             />
         );
     }
     return (
         <div style="width: 100%; height: 100%; display: flex; flex-direction: column;">
-            <div style="flex: 1; overflow: auto;" ref={containerRef}>
-                {asyncMode || !props.tab.currentState.options.dataStorageObject ?
-                    <LoadingScreenContents />
-                :   <Contents props={props} options={props.tab.currentState.options} />}
+            <div style="flex: 1; overflow: auto; display: flex; flex-direction: column;" ref={containerRef}>
+                {(asyncMode || !props.tab.currentState.options.dataStorageObject) && <LoadingScreenContents />}
             </div>
         </div>
     );

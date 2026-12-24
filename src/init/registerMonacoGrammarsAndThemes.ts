@@ -26,25 +26,26 @@ type Monaco = typeof monaco;
 //   ["productService"]: IProductService,
 // });
 
-import type { IGrammar, IRawGrammar, IRawTheme, IOnigLib, StateStack } from "vscode-textmate";
+import type { IGrammar, IRawGrammar, IRawTheme, IOnigLib, StateStack, ITokenizeLineResult2, ITokenizeLineResult, IToken } from "vscode-textmate";
 
 import { INITIAL, Registry, parseRawGrammar } from "vscode-textmate";
-// @ts-ignore
+// @ts-ignore: Necessary import.
 import { generateTokensCSSForColorMap } from "monaco-editor/esm/vs/editor/common/languages/supports/tokenization.js";
-// @ts-ignore
+// @ts-ignore: Necessary import.
 import { TokenizationRegistry } from "monaco-editor/esm/vs/editor/common/tokenizationRegistry.js";
-// @ts-ignore
+// @ts-ignore: Necessary import.
 import { Color } from "monaco-editor/esm/vs/base/common/color.js";
 import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
 import themeTomorrowNightBlue from "../themes/theme-tomorrow-night-blue";
 import { loader } from "@monaco-editor/react";
 import json5 from "json5";
 import {
+    entryContentTypeToFormatMap,
     extractSNBT,
     NBTSchemas,
     SNBTParseErrorDisplayNamespace,
     SNBTParseErrorTypeToCode,
-    type DBEntryContentType,
+    type MCEntryContentType,
     type ParseSNBTBaseOptions,
     type SNBTParseError,
     type SNBTParseErrorType,
@@ -58,22 +59,22 @@ loader.config({
     monaco,
 });
 
-loader.init();
+void loader.init();
 
-// @ts-ignore
+// @ts-ignore: DEBUG
 globalThis.monaco = monaco; // DEBUG
-// @ts-ignore
+// @ts-ignore: DEBUG
 global.monacoLoader = loader; // DEBUG
 
 //#region Register
 
 /** String identifier like 'cpp' or 'java'. */
-export type LanguageId = string;
+type LanguageId = string;
 
-export type LanguageInfo = {
+interface LanguageInfo {
     tokensProvider: monaco.languages.EncodedTokensProvider | null;
     configuration: monaco.languages.LanguageConfiguration | null;
-};
+}
 
 /**
  * This function needs to be called before monaco.editor.create().
@@ -82,7 +83,7 @@ export type LanguageInfo = {
  * @param fetchLanguageInfo fetches full language configuration on demand.
  * @param monaco instance of Monaco on which to register languages information.
  */
-export function registerLanguages(
+function registerLanguages(
     languages: monaco.languages.ILanguageExtensionPoint[],
     fetchLanguageInfo: (language: LanguageId) => Promise<LanguageInfo>,
     monaco: Monaco
@@ -98,11 +99,11 @@ export function registerLanguages(
         monaco.languages.onLanguage(languageId, async (): Promise<void> => {
             const { tokensProvider, configuration } = await fetchLanguageInfo(languageId);
 
-            if (tokensProvider != null) {
+            if (tokensProvider !== null && tokensProvider !== undefined) {
                 monaco.languages.setTokensProvider(languageId, tokensProvider);
             }
 
-            if (configuration != null) {
+            if (configuration !== null && configuration !== undefined) {
                 monaco.languages.setLanguageConfiguration(languageId, configuration);
             }
         });
@@ -114,14 +115,14 @@ export function registerLanguages(
 //#region Providers
 
 /** String identifier for a "scope name" such as 'source.cpp' or 'source.java'. */
-export type ScopeName = string;
+type ScopeName = string;
 
-export type TextMateGrammar = {
+interface TextMateGrammar {
     type: "json" | "plist";
     grammar: string;
-};
+}
 
-export type SimpleLanguageInfoProviderConfig = {
+interface SimpleLanguageInfoProviderConfig {
     // Key is a ScopeName.
     grammars: { [scopeName: string]: ScopeNameInfo };
 
@@ -138,10 +139,9 @@ export type SimpleLanguageInfoProviderConfig = {
 
     onigLib: Promise<IOnigLib>;
     monaco: Monaco;
-};
+}
 
-// eslint-disable-next-line jsdoc/require-jsdoc
-export interface ScopeNameInfo {
+interface ScopeNameInfo {
     /**
      * If set, this is the id of an ILanguageExtensionPoint. This establishes the
      * mapping from a MonacoLanguage to a TextMate grammar.
@@ -161,12 +161,12 @@ export interface ScopeNameInfo {
  * power registerLanguages(). It is designed to fetch all resources
  * asynchronously based on a simple layout of static resources on the server.
  */
-export class SimpleLanguageInfoProvider {
+class SimpleLanguageInfoProvider {
     private monaco: Monaco;
     private registry: Registry;
     private tokensProviderCache: TokensProviderCache;
 
-    constructor(private config: SimpleLanguageInfoProviderConfig) {
+    public constructor(private config: SimpleLanguageInfoProviderConfig) {
         const { grammars, fetchGrammar, theme, onigLib, monaco } = config;
         this.monaco = monaco;
 
@@ -174,8 +174,8 @@ export class SimpleLanguageInfoProvider {
             onigLib,
 
             async loadGrammar(scopeName: ScopeName): Promise<IRawGrammar | null> {
-                const scopeNameInfo = grammars[scopeName];
-                if (scopeNameInfo == null) {
+                const scopeNameInfo: ScopeNameInfo | undefined = grammars[scopeName];
+                if (scopeNameInfo === undefined) {
                     return null;
                 }
 
@@ -214,34 +214,38 @@ export class SimpleLanguageInfoProvider {
      * Be sure this is done after Monaco injects its default styles so that the
      * injected CSS overrides the defaults.
      */
-    injectCSS() {
+    public injectCSS(): void {
         const cssColors = this.registry.getColorMap();
-        const colorMap = cssColors.map(Color.Format.CSS.parseHex);
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- TEMP: There are no type declarations for this. Maybe make some at some point.
+        const colorMap = cssColors.map((Color as any).Format.CSS.parseHex);
         // This is needed to ensure the minimap gets the right colors.
-        TokenizationRegistry.setColorMap(colorMap);
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access -- TEMP: There are no type declarations for this. Maybe make some at some point.
+        (TokenizationRegistry as any).setColorMap(colorMap);
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call -- TEMP: There are no type declarations for this. Maybe make some at some point.
         const css = generateTokensCSSForColorMap(colorMap);
         const style = createStyleElementForColorsCSS();
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- TEMP: There are no type declarations for this. Maybe make some at some point.
         style.innerHTML = css;
     }
 
-    async fetchLanguageInfo(language: LanguageId): Promise<LanguageInfo> {
+    public async fetchLanguageInfo(language: LanguageId): Promise<LanguageInfo> {
         const [tokensProvider, configuration] = await Promise.all([this.getTokensProviderForLanguage(language), this.config.fetchConfiguration(language)]);
         return { tokensProvider, configuration };
     }
 
-    public getTokensProviderForLanguage(language: string): Promise<monaco.languages.EncodedTokensProvider | null> {
-        const scopeName = this.getScopeNameForLanguage(language);
-        if (scopeName == null) {
-            return Promise.resolve(null);
+    public async getTokensProviderForLanguage(language: string): Promise<monaco.languages.EncodedTokensProvider | null> {
+        const scopeName: string | null = this.getScopeNameForLanguage(language);
+        if (scopeName === null) {
+            return null;
         }
 
-        const encodedLanguageId = this.monaco.languages.getEncodedLanguageId(language);
+        const encodedLanguageId: number = this.monaco.languages.getEncodedLanguageId(language);
         // Ensure the result of createEncodedTokensProvider() is resolved before
         // setting the language configuration.
-        return this.tokensProviderCache.createEncodedTokensProvider(scopeName, encodedLanguageId);
+        return await this.tokensProviderCache.createEncodedTokensProvider(scopeName, encodedLanguageId);
     }
 
-    public getDecodedTokensProviderForLanguage(language: string): Promise<
+    public async getDecodedTokensProviderForLanguage(language: string): Promise<
         | (monaco.languages.TokensProvider & {
               tokenizeWithScopesArray(
                   line: string,
@@ -250,13 +254,13 @@ export class SimpleLanguageInfoProvider {
           })
         | null
     > {
-        const scopeName = this.getScopeNameForLanguage(language);
-        if (scopeName == null) {
-            return Promise.resolve(null);
+        const scopeName: string | null = this.getScopeNameForLanguage(language);
+        if (scopeName === null) {
+            return null;
         }
 
-        const encodedLanguageId = this.monaco.languages.getEncodedLanguageId(language);
-        return this.tokensProviderCache.createTokensProvider(scopeName, encodedLanguageId);
+        const encodedLanguageId: number = this.monaco.languages.getEncodedLanguageId(language);
+        return await this.tokensProviderCache.createTokensProvider(scopeName, encodedLanguageId);
     }
 
     private getScopeNameForLanguage(language: string): string | null {
@@ -270,27 +274,40 @@ export class SimpleLanguageInfoProvider {
 }
 
 class TokensProviderCache {
-    private scopeNameToGrammar: Map<string, Promise<IGrammar>> = new Map();
+    private scopeNameToGrammar: Map<string, Promise<IGrammar>> = new Map<string, Promise<IGrammar>>();
 
-    constructor(private registry: Registry) {}
+    public constructor(private registry: Registry) {}
 
-    async createEncodedTokensProvider(scopeName: string, encodedLanguageId: number): Promise<monaco.languages.EncodedTokensProvider> {
-        const grammar = await this.getGrammar(scopeName, encodedLanguageId);
+    public async createEncodedTokensProvider(scopeName: string, encodedLanguageId: number): Promise<monaco.languages.EncodedTokensProvider> {
+        const grammar: IGrammar = await this.getGrammar(scopeName, encodedLanguageId);
 
         return {
-            getInitialState() {
+            getInitialState(): StateStack {
                 return INITIAL;
             },
 
-            tokenizeEncoded(line: string, state: monaco.languages.IState): monaco.languages.IEncodedLineTokens {
-                const tokenizeLineResult2 = grammar.tokenizeLine2(line, state as StateStack);
+            // NOTE: This is required for "Developer: Inspect Tokens" to work.
+            tokenize(line: string, state: monaco.languages.IState): monaco.languages.ILineTokens {
+                const tokenizeLineResult2: ITokenizeLineResult = grammar.tokenizeLine(line, state as StateStack);
                 const { tokens, ruleStack: endState } = tokenizeLineResult2;
+                return { tokens: tokens.map((token: IToken) => ({ ...token, scopes: token.scopes.join(", ") })), endState };
+            },
+
+            tokenizeEncoded(line: string, state: monaco.languages.IState): monaco.languages.IEncodedLineTokens {
+                const tokenizeLineResult2: ITokenizeLineResult2 = grammar.tokenizeLine2(line, state as StateStack);
+                const { tokens, ruleStack: endState } = tokenizeLineResult2;
+
+                // NOTE: This fixes the bracket detection, so that "Go to Bracket" and bracket colorization work.
+                for (let i = 1; i < tokens.length; i += 2) {
+                    tokens[i]! |= 1024;
+                }
+
                 return { tokens, endState };
             },
         };
     }
 
-    async createTokensProvider(
+    public async createTokensProvider(
         scopeName: string,
         encodedLanguageId: number
     ): Promise<
@@ -301,34 +318,34 @@ class TokensProviderCache {
             ): Omit<monaco.languages.ILineTokens, "tokens"> & Pick<import("vscode-textmate").ITokenizeLineResult, "tokens">;
         }
     > {
-        const grammar = await this.getGrammar(scopeName, encodedLanguageId);
+        const grammar: IGrammar = await this.getGrammar(scopeName, encodedLanguageId);
 
         return {
-            getInitialState() {
+            getInitialState(): StateStack {
                 return INITIAL;
             },
 
             tokenize(line: string, state: monaco.languages.IState): monaco.languages.ILineTokens {
-                const tokenizeLineResult2 = grammar.tokenizeLine(line, state as StateStack);
+                const tokenizeLineResult2: ITokenizeLineResult = grammar.tokenizeLine(line, state as StateStack);
                 const { tokens, ruleStack: endState } = tokenizeLineResult2;
-                return { tokens: tokens.map((token) => ({ ...token, scopes: token.scopes.join(", ") })), endState };
+                return { tokens: tokens.map((token: IToken) => ({ ...token, scopes: token.scopes.join(", ") })), endState };
             },
 
             tokenizeWithScopesArray(
                 line: string,
                 state: monaco.languages.IState
             ): Omit<monaco.languages.ILineTokens, "tokens"> & Pick<import("vscode-textmate").ITokenizeLineResult, "tokens"> {
-                const tokenizeLineResult = grammar.tokenizeLine(line, state as StateStack);
+                const tokenizeLineResult: ITokenizeLineResult = grammar.tokenizeLine(line, state as StateStack);
                 const { tokens, ruleStack: endState } = tokenizeLineResult;
-                return { tokens: tokens, endState };
+                return { tokens, endState };
             },
         };
     }
 
-    getGrammar(scopeName: string, encodedLanguageId: number): Promise<IGrammar> {
-        const grammar = this.scopeNameToGrammar.get(scopeName);
-        if (grammar != null) {
-            return grammar;
+    public async getGrammar(scopeName: string, encodedLanguageId: number): Promise<IGrammar> {
+        const grammar: Promise<IGrammar> | undefined = this.scopeNameToGrammar.get(scopeName);
+        if (grammar !== undefined) {
+            return await grammar;
         }
 
         // This is defined in vscode-textmate and has optional embeddedLanguages
@@ -342,36 +359,35 @@ class TokensProviderCache {
         // Failure to do so means that the LanguageId cannot be read back later,
         // which can cause other Monaco features, such as "Toggle Line Comment",
         // to fail.
-        const promise = this.registry.loadGrammarWithConfiguration(scopeName, encodedLanguageId, grammarConfiguration).then((grammar: IGrammar | null) => {
-            if (grammar) {
-                return grammar;
-            } else {
+        const promise: Promise<IGrammar> = this.registry
+            .loadGrammarWithConfiguration(scopeName, encodedLanguageId, grammarConfiguration)
+            .then((grammar: IGrammar | null) => {
+                if (grammar) {
+                    return grammar;
+                }
                 throw Error(`failed to load grammar for ${scopeName}`);
-            }
-        });
+            });
         this.scopeNameToGrammar.set(scopeName, promise);
-        return promise;
+        return await promise;
     }
 }
 
 function createStyleElementForColorsCSS(): HTMLStyleElement {
     // We want to ensure that our <style> element appears after Monaco's so that
     // we can override some styles it inserted for the default theme.
-    const style = document.createElement("style");
+    const style: HTMLStyleElement = document.createElement("style");
     // style.id = "theme-color-injection"
 
     // We expect the styles we need to override to be in an element with the class
     // name 'monaco-colors' based on:
     // https://github.com/microsoft/vscode/blob/f78d84606cd16d75549c82c68888de91d8bdec9f/src/vs/editor/standalone/browser/standaloneThemeServiceImpl.ts#L206-L214
-    const monacoColors = document.getElementsByClassName("monaco-colors")[0];
+    const monacoColors: Element | undefined = document.getElementsByClassName("monaco-colors")[0];
     if (monacoColors) {
         monacoColors.parentElement?.insertBefore(style, monacoColors.nextSibling);
     } else {
         // Though if we cannot find it, just append to <head>.
         let { head } = document;
-        if (head == null) {
-            head = document.getElementsByTagName("head")[0]!;
-        }
+        head ??= document.getElementsByTagName("head")[0]!;
         head?.appendChild(style);
     }
     return style;
@@ -411,10 +427,10 @@ const REGEXP_PROPERTIES = [
  * accept a RegExp or a string literal. Possibly a small struct if flags need
  * to be specified to the RegExp constructor.
  */
-export function rehydrateRegexps(rawConfiguration: string): monaco.languages.LanguageConfiguration {
-    const out = json5.parse(rawConfiguration);
+function rehydrateRegexps(rawConfiguration: string): monaco.languages.LanguageConfiguration {
+    const out: Record<string, unknown> = json5.parse(rawConfiguration);
     for (const property of REGEXP_PROPERTIES) {
-        const value = getProp(out, property);
+        const value: unknown = getProp(out, property);
         if (typeof value === "string") {
             setProp(out, property, new RegExp(value));
         }
@@ -422,28 +438,24 @@ export function rehydrateRegexps(rawConfiguration: string): monaco.languages.Lan
     return out;
 }
 
-function getProp(obj: { string: any }, selector: string): any {
+function getProp(obj: unknown, selector: string): any {
     const components = selector.split(".");
-    // @ts-ignore
-    return components.reduce((acc, cur) => (acc != null ? acc[cur] : null), obj);
+    return components.reduce((acc, cur) => (acc !== null && acc !== undefined ? acc[cur as never] : null), obj);
 }
 
-function setProp(obj: { string: any }, selector: string, value: RegExp): void {
+function setProp(obj: unknown, selector: string, value: RegExp): void {
     const components = selector.split(".");
     const indexToSet = components.length - 1;
-    components.reduce((acc, cur, index) => {
-        if (acc == null) {
+    components.reduce((acc: unknown, cur, index) => {
+        if (acc === null || acc === undefined) {
             return acc;
         }
 
         if (index === indexToSet) {
-            // @ts-ignore
-            acc[cur] = value;
+            acc[cur as never] = value as never;
             return null;
-        } else {
-            // @ts-ignore
-            return acc[cur];
         }
+        return acc[cur as never];
     }, obj);
 }
 
@@ -455,46 +467,46 @@ interface DemoScopeNameInfo extends ScopeNameInfo {
     path: `${string}.${"json" | "plist"}`;
 }
 
-main("snbt");
+void main("snbt");
 
 declare global {
     var MonacoEnvironment: monaco.Environment | undefined;
 }
 
 globalThis.MonacoEnvironment = {
-    getWorkerUrl: function (moduleId: string, label: string) {
+    getWorkerUrl(_moduleId: string, label: string): string {
         if (label === "json") {
             if (location.protocol === "file:" && location.pathname.includes("/app.asar/.vite/")) {
-                return location.href.slice(0, location.href.indexOf("/app.asar/.vite/")) + "/app.asar/.vite/build/json.worker.js";
+                return `${location.href.slice(0, location.href.indexOf("/app.asar/.vite/"))}/app.asar/.vite/build/json.worker.js`;
             }
             return "node_modules/monaco-editor/esm/vs/language/json/json.worker.js";
         }
         if (label === "css") {
             if (location.protocol === "file:" && location.pathname.includes("/app.asar/.vite/")) {
-                return location.href.slice(0, location.href.indexOf("/app.asar/.vite/")) + "/app.asar/.vite/build/css.worker.js";
+                return `${location.href.slice(0, location.href.indexOf("/app.asar/.vite/"))}/app.asar/.vite/build/css.worker.js`;
             }
             return "node_modules/monaco-editor/esm/vs/language/css/css.worker.js";
         }
         if (label === "html") {
             if (location.protocol === "file:" && location.pathname.includes("/app.asar/.vite/")) {
-                return location.href.slice(0, location.href.indexOf("/app.asar/.vite/")) + "/app.asar/.vite/build/html.worker.js";
+                return `${location.href.slice(0, location.href.indexOf("/app.asar/.vite/"))}/app.asar/.vite/build/html.worker.js`;
             }
             return "node_modules/monaco-editor/esm/vs/language/html/html.worker.js";
         }
         if (label === "typescript" || label === "javascript") {
             if (location.protocol === "file:" && location.pathname.includes("/app.asar/.vite/")) {
-                return location.href.slice(0, location.href.indexOf("/app.asar/.vite/")) + "/app.asar/.vite/build/ts.worker.js";
+                return `${location.href.slice(0, location.href.indexOf("/app.asar/.vite/"))}/app.asar/.vite/build/ts.worker.js`;
             }
             return "node_modules/monaco-editor/esm/vs/language/typescript/ts.worker.js";
         }
         if (location.protocol === "file:" && location.pathname.includes("/app.asar/.vite/")) {
-            return location.href.slice(0, location.href.indexOf("/app.asar/.vite/")) + "/app.asar/.vite/build/editor.worker.js";
+            return `${location.href.slice(0, location.href.indexOf("/app.asar/.vite/"))}/app.asar/.vite/build/editor.worker.js`;
         }
         return "node_modules/monaco-editor/esm/vs/editor/editor.worker.js";
     },
 };
 
-async function main(language: LanguageId): Promise<void> {
+async function main(_language: LanguageId): Promise<void> {
     // In this demo, the following values are hardcoded to support Python using
     // the VS Code Dark+ theme. Currently, end users are responsible for
     // extracting the data from the relevant VS Code extensions themselves to
@@ -541,7 +553,7 @@ async function main(language: LanguageId): Promise<void> {
     }
 
     const data: ArrayBuffer | Response = await loadVSCodeOnigurumWASM();
-    loadWASM(data);
+    void loadWASM(data);
     const onigLib = Promise.resolve({
         createOnigScanner,
         createOnigString,
@@ -556,12 +568,16 @@ async function main(language: LanguageId): Promise<void> {
         onigLib,
         monaco,
     });
-    registerLanguages(languages, (language: LanguageId): Promise<LanguageInfo> => provider.fetchLanguageInfo(language), monaco);
+    registerLanguages(languages, async (language: LanguageId): Promise<LanguageInfo> => await provider.fetchLanguageInfo(language), monaco);
     monaco.editor.defineTheme(themeTomorrowNightBlue.details.id, themeTomorrowNightBlue.monaco);
 
-    // This script lists all content types that are missing from the setDiagnosticsOptions.
+    // NOTE: This script lists all content types that are missing from the setDiagnosticsOptions.
     // const missingContentTypes = Object.keys(require("mcbe-leveldb").entryContentTypeToFormatMap).filter(v=>!monaco.languages.json.jsonDefaults.diagnosticsOptions.schemas.some(v2=>v2.uri===`inmemory://schemas/json/${v}`));
     // const missingContentTypesWithSchemas = missingContentTypes.filter(v=>v in require("mcbe-leveldb").NBTSchemas.nbtSchemas);
+    // ==== mcbe-leveldb dev mode ====
+    // const mcbe = await import(mcbeLeveldbUri);
+    // const missingContentTypes = Object.keys(mcbe.entryContentTypeToFormatMap).filter(v=>!monaco.languages.json.jsonDefaults.diagnosticsOptions.schemas.some(v2=>v2.uri===`inmemory://schemas/json/${v}`));
+    // const missingContentTypesWithSchemas = missingContentTypes.filter(v=>v in mcbe.NBTSchemas.nbtSchemas);
     function setJSONSchemas(attempt: number = 0, actionIfExistingSchemas: "skip" | "append" | "overwrite" = "overwrite"): void {
         if (actionIfExistingSchemas === "skip" && monaco.languages.json.jsonDefaults.diagnosticsOptions.schemas?.length) {
             setTimeout(setJSONSchemas.bind(void 0, 0, "skip"), 500);
@@ -581,7 +597,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=LevelDat&*",
                         "**/JSONSchema/LevelDat",
                         "**/ContentType:LevelDat",
-                        "**/ContentType:LevelDat/**",
+                        "**/ContentType:LevelDat/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.LevelDat,
@@ -597,7 +613,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Data3D&*",
                         "**/JSONSchema/Data3D",
                         "**/ContentType:Data3D",
-                        "**/ContentType:Data3D/**",
+                        "**/ContentType:Data3D/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Data3D,
@@ -613,7 +629,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Data2D&*",
                         "**/JSONSchema/Data2D",
                         "**/ContentType:Data2D",
-                        "**/ContentType:Data2D/**",
+                        "**/ContentType:Data2D/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Data2D,
@@ -629,7 +645,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Data2DLegacy&*",
                         "**/JSONSchema/Data2DLegacy",
                         "**/ContentType:Data2DLegacy",
-                        "**/ContentType:Data2DLegacy/**",
+                        "**/ContentType:Data2DLegacy/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Data2DLegacy,
@@ -645,7 +661,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=SubChunkPrefix&*",
                         "**/JSONSchema/SubChunkPrefix",
                         "**/ContentType:SubChunkPrefix",
-                        "**/ContentType:SubChunkPrefix/**",
+                        "**/ContentType:SubChunkPrefix/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.SubChunkPrefix,
@@ -661,7 +677,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=LegacyTerrain&*",
                         "**/JSONSchema/LegacyTerrain",
                         "**/ContentType:LegacyTerrain",
-                        "**/ContentType:LegacyTerrain/**",
+                        "**/ContentType:LegacyTerrain/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.LegacyTerrain,
@@ -677,7 +693,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=BlockEntity&*",
                         "**/JSONSchema/BlockEntity",
                         "**/ContentType:BlockEntity",
-                        "**/ContentType:BlockEntity/**",
+                        "**/ContentType:BlockEntity/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         {
@@ -705,7 +721,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Entity&*",
                         "**/JSONSchema/Entity",
                         "**/ContentType:Entity",
-                        "**/ContentType:Entity/**",
+                        "**/ContentType:Entity/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         {
@@ -733,7 +749,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=PendingTicks&*",
                         "**/JSONSchema/PendingTicks",
                         "**/ContentType:PendingTicks",
-                        "**/ContentType:PendingTicks/**",
+                        "**/ContentType:PendingTicks/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.PendingTicks,
@@ -749,7 +765,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=RandomTicks&*",
                         "**/JSONSchema/RandomTicks",
                         "**/ContentType:RandomTicks",
-                        "**/ContentType:RandomTicks/**",
+                        "**/ContentType:RandomTicks/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.RandomTicks,
@@ -766,7 +782,7 @@ async function main(language: LanguageId): Promise<void> {
                 //         "**?contentType=MVillages&*",
                 //         "**/JSONSchema/MVillages",
                 //         "**/ContentType:MVillages",
-                //         "**/ContentType:MVillages/**",
+                //         "**/ContentType:MVillages/**$",
                 //     ],
                 //     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                 //         NBTSchemas.nbtSchemas.MVillages,
@@ -783,7 +799,7 @@ async function main(language: LanguageId): Promise<void> {
                 //         "**?contentType=Villages&*",
                 //         "**/JSONSchema/Villages",
                 //         "**/ContentType:Villages",
-                //         "**/ContentType:Villages/**",
+                //         "**/ContentType:Villages/**$",
                 //     ],
                 //     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                 //         NBTSchemas.nbtSchemas.Villages,
@@ -799,7 +815,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=VillageDwellers&*",
                         "**/JSONSchema/VillageDwellers",
                         "**/ContentType:VillageDwellers",
-                        "**/ContentType:VillageDwellers/**",
+                        "**/ContentType:VillageDwellers/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.VillageDwellers,
@@ -815,7 +831,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=VillageInfo&*",
                         "**/JSONSchema/VillageInfo",
                         "**/ContentType:VillageInfo",
-                        "**/ContentType:VillageInfo/**",
+                        "**/ContentType:VillageInfo/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.VillageInfo,
@@ -831,7 +847,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=VillagePOI&*",
                         "**/JSONSchema/VillagePOI",
                         "**/ContentType:VillagePOI",
-                        "**/ContentType:VillagePOI/**",
+                        "**/ContentType:VillagePOI/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.VillagePOI,
@@ -847,7 +863,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=VillagePlayers&*",
                         "**/JSONSchema/VillagePlayers",
                         "**/ContentType:VillagePlayers",
-                        "**/ContentType:VillagePlayers/**",
+                        "**/ContentType:VillagePlayers/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.VillagePlayers,
@@ -863,7 +879,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=VillageRaid&*",
                         "**/JSONSchema/VillageRaid",
                         "**/ContentType:VillageRaid",
-                        "**/ContentType:VillageRaid/**",
+                        "**/ContentType:VillageRaid/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.VillageRaid,
@@ -879,7 +895,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Player&*",
                         "**/JSONSchema/Player",
                         "**/ContentType:Player",
-                        "**/ContentType:Player/**",
+                        "**/ContentType:Player/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Player,
@@ -895,7 +911,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=PlayerClient&*",
                         "**/JSONSchema/PlayerClient",
                         "**/ContentType:PlayerClient",
-                        "**/ContentType:PlayerClient/**",
+                        "**/ContentType:PlayerClient/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.PlayerClient,
@@ -911,7 +927,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=ActorPrefix&*",
                         "**/JSONSchema/ActorPrefix",
                         "**/ContentType:ActorPrefix",
-                        "**/ContentType:ActorPrefix/**",
+                        "**/ContentType:ActorPrefix/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.ActorPrefix,
@@ -927,7 +943,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Digest&*",
                         "**/JSONSchema/Digest",
                         "**/ContentType:Digest",
-                        "**/ContentType:Digest/**",
+                        "**/ContentType:Digest/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Digest,
@@ -953,7 +969,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Portals&*",
                         "**/JSONSchema/Portals",
                         "**/ContentType:Portals",
-                        "**/ContentType:Portals/**",
+                        "**/ContentType:Portals/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Portals,
@@ -969,7 +985,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=SchedulerWT&*",
                         "**/JSONSchema/SchedulerWT",
                         "**/ContentType:SchedulerWT",
-                        "**/ContentType:SchedulerWT/**",
+                        "**/ContentType:SchedulerWT/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.SchedulerWT,
@@ -985,7 +1001,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=StructureTemplate&*",
                         "**/JSONSchema/StructureTemplate",
                         "**/ContentType:StructureTemplate",
-                        "**/ContentType:StructureTemplate/**",
+                        "**/ContentType:StructureTemplate/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.StructureTemplate,
@@ -1001,7 +1017,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=TickingArea&*",
                         "**/JSONSchema/TickingArea",
                         "**/ContentType:TickingArea",
-                        "**/ContentType:TickingArea/**",
+                        "**/ContentType:TickingArea/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.TickingArea,
@@ -1017,7 +1033,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=PositionTrackingDB&*",
                         "**/JSONSchema/PositionTrackingDB",
                         "**/ContentType:PositionTrackingDB",
-                        "**/ContentType:PositionTrackingDB/**",
+                        "**/ContentType:PositionTrackingDB/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.PositionTrackingDB,
@@ -1033,7 +1049,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=PositionTrackingLastId&*",
                         "**/JSONSchema/PositionTrackingLastId",
                         "**/ContentType:PositionTrackingLastId",
-                        "**/ContentType:PositionTrackingLastId/**",
+                        "**/ContentType:PositionTrackingLastId/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.PositionTrackingLastId,
@@ -1049,7 +1065,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Scoreboard&*",
                         "**/JSONSchema/Scoreboard",
                         "**/ContentType:Scoreboard",
-                        "**/ContentType:Scoreboard/**",
+                        "**/ContentType:Scoreboard/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Scoreboard,
@@ -1059,48 +1075,48 @@ async function main(language: LanguageId): Promise<void> {
                     ),
                 },
                 {
-                    uri: "inmemory://schemas/json/LegacyOverworld",
+                    uri: "inmemory://schemas/json/LegacyOverworldStructures",
                     fileMatch: [
-                        "**?contentType=LegacyOverworld",
-                        "**?contentType=LegacyOverworld&*",
-                        "**/JSONSchema/LegacyOverworld",
-                        "**/ContentType:LegacyOverworld",
-                        "**/ContentType:LegacyOverworld/**",
+                        "**?contentType=LegacyOverworldStructures",
+                        "**?contentType=LegacyOverworldStructures&*",
+                        "**/JSONSchema/LegacyOverworldStructures",
+                        "**/ContentType:LegacyOverworldStructures",
+                        "**/ContentType:LegacyOverworldStructures/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
-                        NBTSchemas.nbtSchemas.LegacyOverworld,
+                        NBTSchemas.nbtSchemas.LegacyOverworldStructures,
                         undefined,
                         { makeValueSchema: true },
                         true
                     ),
                 },
                 {
-                    uri: "inmemory://schemas/json/LegacyNether",
+                    uri: "inmemory://schemas/json/LegacyNetherStructures",
                     fileMatch: [
-                        "**?contentType=LegacyNether",
-                        "**?contentType=LegacyNether&*",
-                        "**/JSONSchema/LegacyNether",
-                        "**/ContentType:LegacyNether",
-                        "**/ContentType:LegacyNether/**",
+                        "**?contentType=LegacyNetherStructures",
+                        "**?contentType=LegacyNetherStructures&*",
+                        "**/JSONSchema/LegacyNetherStructures",
+                        "**/ContentType:LegacyNetherStructures",
+                        "**/ContentType:LegacyNetherStructures/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
-                        NBTSchemas.nbtSchemas.LegacyNether,
+                        NBTSchemas.nbtSchemas.LegacyNetherStructures,
                         undefined,
                         { makeValueSchema: true },
                         true
                     ),
                 },
                 {
-                    uri: "inmemory://schemas/json/LegacyTheEnd",
+                    uri: "inmemory://schemas/json/LegacyTheEndStructures",
                     fileMatch: [
-                        "**?contentType=LegacyTheEnd",
-                        "**?contentType=LegacyTheEnd&*",
-                        "**/JSONSchema/LegacyTheEnd",
-                        "**/ContentType:LegacyTheEnd",
-                        "**/ContentType:LegacyTheEnd/**",
+                        "**?contentType=LegacyTheEndStructures",
+                        "**?contentType=LegacyTheEndStructures&*",
+                        "**/JSONSchema/LegacyTheEndStructures",
+                        "**/ContentType:LegacyTheEndStructures",
+                        "**/ContentType:LegacyTheEndStructures/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
-                        NBTSchemas.nbtSchemas.LegacyTheEnd,
+                        NBTSchemas.nbtSchemas.LegacyTheEndStructures,
                         undefined,
                         { makeValueSchema: true },
                         true
@@ -1113,7 +1129,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Overworld&*",
                         "**/JSONSchema/Overworld",
                         "**/ContentType:Overworld",
-                        "**/ContentType:Overworld/**",
+                        "**/ContentType:Overworld/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Overworld,
@@ -1129,7 +1145,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=Nether&*",
                         "**/JSONSchema/Nether",
                         "**/ContentType:Nether",
-                        "**/ContentType:Nether/**",
+                        "**/ContentType:Nether/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.Nether,
@@ -1145,7 +1161,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=TheEnd&*",
                         "**/JSONSchema/TheEnd",
                         "**/ContentType:TheEnd",
-                        "**/ContentType:TheEnd/**",
+                        "**/ContentType:TheEnd/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.TheEnd,
@@ -1161,7 +1177,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=AutonomousEntities&*",
                         "**/JSONSchema/AutonomousEntities",
                         "**/ContentType:AutonomousEntities",
-                        "**/ContentType:AutonomousEntities/**",
+                        "**/ContentType:AutonomousEntities/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.AutonomousEntities,
@@ -1177,7 +1193,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=BiomeData&*",
                         "**/JSONSchema/BiomeData",
                         "**/ContentType:BiomeData",
-                        "**/ContentType:BiomeData/**",
+                        "**/ContentType:BiomeData/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.BiomeData,
@@ -1193,7 +1209,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=BiomeIdsTable&*",
                         "**/JSONSchema/BiomeIdsTable",
                         "**/ContentType:BiomeIdsTable",
-                        "**/ContentType:BiomeIdsTable/**",
+                        "**/ContentType:BiomeIdsTable/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.BiomeIdsTable,
@@ -1209,26 +1225,10 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=MobEvents&*",
                         "**/JSONSchema/MobEvents",
                         "**/ContentType:MobEvents",
-                        "**/ContentType:MobEvents/**",
+                        "**/ContentType:MobEvents/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.MobEvents,
-                        undefined,
-                        { makeValueSchema: true },
-                        true
-                    ),
-                },
-                {
-                    uri: "inmemory://schemas/json/LevelDat",
-                    fileMatch: [
-                        "**?contentType=LevelDat",
-                        "**?contentType=LevelDat&*",
-                        "**/JSONSchema/LevelDat",
-                        "**/ContentType:LevelDat",
-                        "**/ContentType:LevelDat/**",
-                    ],
-                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
-                        NBTSchemas.nbtSchemas.LevelDat,
                         undefined,
                         { makeValueSchema: true },
                         true
@@ -1241,7 +1241,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=DynamicProperties&*",
                         "**/JSONSchema/DynamicProperties",
                         "**/ContentType:DynamicProperties",
-                        "**/ContentType:DynamicProperties/**",
+                        "**/ContentType:DynamicProperties/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.DynamicProperties,
@@ -1257,7 +1257,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=LevelChunkMetaDataDictionary&*",
                         "**/JSONSchema/LevelChunkMetaDataDictionary",
                         "**/ContentType:LevelChunkMetaDataDictionary",
-                        "**/ContentType:LevelChunkMetaDataDictionary/**",
+                        "**/ContentType:LevelChunkMetaDataDictionary/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.LevelChunkMetaDataDictionary,
@@ -1273,7 +1273,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=ChunkLoadedRequest&*",
                         "**/JSONSchema/ChunkLoadedRequest",
                         "**/ContentType:ChunkLoadedRequest",
-                        "**/ContentType:ChunkLoadedRequest/**",
+                        "**/ContentType:ChunkLoadedRequest/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.ChunkLoadedRequest,
@@ -1289,7 +1289,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=BorderBlocks&*",
                         "**/JSONSchema/BorderBlocks",
                         "**/ContentType:BorderBlocks",
-                        "**/ContentType:BorderBlocks/**",
+                        "**/ContentType:BorderBlocks/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.BorderBlocks,
@@ -1305,7 +1305,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=HardcodedSpawners&*",
                         "**/JSONSchema/HardcodedSpawners",
                         "**/ContentType:HardcodedSpawners",
-                        "**/ContentType:HardcodedSpawners/**",
+                        "**/ContentType:HardcodedSpawners/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.HardcodedSpawners,
@@ -1321,7 +1321,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=CustomDimension&*",
                         "**/JSONSchema/CustomDimension",
                         "**/ContentType:CustomDimension",
-                        "**/ContentType:CustomDimension/**",
+                        "**/ContentType:CustomDimension/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.CustomDimension,
@@ -1337,7 +1337,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=DimensionNameIdTable&*",
                         "**/JSONSchema/DimensionNameIdTable",
                         "**/ContentType:DimensionNameIdTable",
-                        "**/ContentType:DimensionNameIdTable/**",
+                        "**/ContentType:DimensionNameIdTable/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.DimensionNameIdTable,
@@ -1353,7 +1353,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=WorldClocks&*",
                         "**/JSONSchema/WorldClocks",
                         "**/ContentType:WorldClocks",
-                        "**/ContentType:WorldClocks/**",
+                        "**/ContentType:WorldClocks/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.WorldClocks,
@@ -1369,7 +1369,7 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=AABBVolumes&*",
                         "**/JSONSchema/AABBVolumes",
                         "**/ContentType:AABBVolumes",
-                        "**/ContentType:AABBVolumes/**",
+                        "**/ContentType:AABBVolumes/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.AABBVolumes,
@@ -1385,10 +1385,255 @@ async function main(language: LanguageId): Promise<void> {
                         "**?contentType=BiomeState&*",
                         "**/JSONSchema/BiomeState",
                         "**/ContentType:BiomeState",
-                        "**/ContentType:BiomeState/**",
+                        "**/ContentType:BiomeState/**$",
                     ],
                     schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
                         NBTSchemas.nbtSchemas.BiomeState,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/LegacyBlockExtraData",
+                    fileMatch: [
+                        "**?contentType=LegacyBlockExtraData",
+                        "**?contentType=LegacyBlockExtraData&*",
+                        "**/JSONSchema/LegacyBlockExtraData",
+                        "**/ContentType:LegacyBlockExtraData",
+                        "**/ContentType:LegacyBlockExtraData/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.LegacyBlockExtraData,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/MCChinaDevDimension",
+                    fileMatch: [
+                        "**?contentType=MCChinaDevDimension",
+                        "**?contentType=MCChinaDevDimension&*",
+                        "**/JSONSchema/MCChinaDevDimension",
+                        "**/ContentType:MCChinaDevDimension",
+                        "**/ContentType:MCChinaDevDimension/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.MCChinaDevDimension,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/POITypes",
+                    fileMatch: [
+                        "**?contentType=POITypes",
+                        "**?contentType=POITypes&*",
+                        "**/JSONSchema/POITypes",
+                        "**/ContentType:POITypes",
+                        "**/ContentType:POITypes/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.POITypes,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/POIRegionRegistry",
+                    fileMatch: [
+                        "**?contentType=POIRegionRegistry",
+                        "**?contentType=POIRegionRegistry&*",
+                        "**/JSONSchema/POIRegionRegistry",
+                        "**/ContentType:POIRegionRegistry",
+                        "**/ContentType:POIRegionRegistry/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.POIRegionRegistry,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/POIRegion",
+                    fileMatch: [
+                        "**?contentType=POIRegion",
+                        "**?contentType=POIRegion&*",
+                        "**/JSONSchema/POIRegion",
+                        "**/ContentType:POIRegion",
+                        "**/ContentType:POIRegion/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.POIRegion,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/JigsawStructureBlueprint",
+                    fileMatch: [
+                        "**?contentType=JigsawStructureBlueprint",
+                        "**?contentType=JigsawStructureBlueprint&*",
+                        "**/JSONSchema/JigsawStructureBlueprint",
+                        "**/ContentType:JigsawStructureBlueprint",
+                        "**/ContentType:JigsawStructureBlueprint/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.JigsawStructureBlueprint,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/NeteaseData",
+                    fileMatch: [
+                        "**?contentType=NeteaseData",
+                        "**?contentType=NeteaseData&*",
+                        "**/JSONSchema/NeteaseData",
+                        "**/ContentType:NeteaseData",
+                        "**/ContentType:NeteaseData/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.NeteaseData,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/NeteaseScriptGid",
+                    fileMatch: [
+                        "**?contentType=NeteaseScriptGid",
+                        "**?contentType=NeteaseScriptGid&*",
+                        "**/JSONSchema/NeteaseScriptGid",
+                        "**/ContentType:NeteaseScriptGid",
+                        "**/ContentType:NeteaseScriptGid/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.NeteaseScriptGid,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/Villages",
+                    fileMatch: [
+                        "**?contentType=Villages",
+                        "**?contentType=Villages&*",
+                        "**/JSONSchema/Villages",
+                        "**/ContentType:Villages",
+                        "**/ContentType:Villages/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.Villages,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/NBTRegistry",
+                    fileMatch: [
+                        "**?contentType=NBTRegistry",
+                        "**?contentType=NBTRegistry&*",
+                        "**/JSONSchema/NBTRegistry",
+                        "**/ContentType:NBTRegistry",
+                        "**/ContentType:NBTRegistry/**$",
+                        "**?contentType=NBTRegistryBackup",
+                        "**?contentType=NBTRegistryBackup&*",
+                        "**/JSONSchema/NBTRegistryBackup",
+                        "**/ContentType:NBTRegistryBackup",
+                        "**/ContentType:NBTRegistryBackup/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.NBTRegistry,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/PlayerDat",
+                    fileMatch: [
+                        "**?contentType=PlayerDat",
+                        "**?contentType=PlayerDat&*",
+                        "**/JSONSchema/PlayerDat",
+                        "**/ContentType:PlayerDat",
+                        "**/ContentType:PlayerDat/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.PlayerDat,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/LANPlayerDat",
+                    fileMatch: [
+                        "**?contentType=LANPlayerDat",
+                        "**?contentType=LANPlayerDat&*",
+                        "**/JSONSchema/LANPlayerDat",
+                        "**/ContentType:LANPlayerDat",
+                        "**/ContentType:LANPlayerDat/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.LANPlayerDat,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/ChunksDat",
+                    fileMatch: [
+                        "**?contentType=ChunksDat",
+                        "**?contentType=ChunksDat&*",
+                        "**/JSONSchema/ChunksDat",
+                        "**/ContentType:ChunksDat",
+                        "**/ContentType:ChunksDat/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.ChunksDat,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/ImportedChunksDat",
+                    fileMatch: [
+                        "**?contentType=ImportedChunksDat",
+                        "**?contentType=ImportedChunksDat&*",
+                        "**/JSONSchema/ImportedChunksDat",
+                        "**/ContentType:ImportedChunksDat",
+                        "**/ContentType:ImportedChunksDat/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.ImportedChunksDat,
+                        undefined,
+                        { makeValueSchema: true },
+                        true
+                    ),
+                },
+                {
+                    uri: "inmemory://schemas/json/ChunksDatEntry",
+                    fileMatch: [
+                        "**?contentType=ChunksDatEntry",
+                        "**?contentType=ChunksDatEntry&*",
+                        "**/JSONSchema/ChunksDatEntry",
+                        "**/ContentType:ChunksDatEntry",
+                        "**/ContentType:ChunksDatEntry/**$",
+                    ],
+                    schema: NBTSchemas.Utils.Conversion.ToJSONSchema.nbtSchemaToJsonSchema(
+                        NBTSchemas.nbtSchemas.ChunksDatChunk,
                         undefined,
                         { makeValueSchema: true },
                         true
@@ -1415,9 +1660,24 @@ async function main(language: LanguageId): Promise<void> {
         });
         if ((monaco.languages.json.jsonDefaults.diagnosticsOptions.schemas?.length ?? 0) > 0) {
             console.debug("Set JSON schemas.", monaco.languages.json.jsonDefaults);
+            const missingContentTypes: string[] = Object.keys(entryContentTypeToFormatMap).filter(
+                (v: string): boolean => !monaco.languages.json.jsonDefaults.diagnosticsOptions.schemas!.some((v2) => v2.uri === `inmemory://schemas/json/${v}`)
+            );
+            const missingContentTypesWithSchemas: string[] = missingContentTypes.filter((v) => v in NBTSchemas.nbtSchemas);
+            if (missingContentTypesWithSchemas.length > 0) {
+                console.debug(
+                    "[moanco-editor-registers::setJSONSchemas] %s",
+                    // This adds a custom collapsible label.
+                    "%cMissing schemas for content types:%c%O",
+                    "color: light-dark(#888800, #eeee00)",
+                    "",
+                    // This hides the "Array" text.
+                    new { "\r": class extends Array {} }["\r"]().concat(missingContentTypesWithSchemas)
+                );
+            }
             setTimeout(setJSONSchemas.bind(void 0, 0, "skip"), 500);
         } else {
-            console.debug("Failed to set JSON schemas, retrying in 50ms (attempt " + (attempt + 1) + ").", monaco.languages.json.jsonDefaults);
+            console.debug(`Failed to set JSON schemas, retrying in 50ms (attempt ${attempt + 1}).`, monaco.languages.json.jsonDefaults);
             setTimeout(setJSONSchemas.bind(void 0, attempt + 1), 50);
         }
     }
@@ -1438,6 +1698,17 @@ async function main(language: LanguageId): Promise<void> {
                 return "This list contains elements of different types. Was this intentional?\n\nThis will be converted to a compound list if left in.";
             case "ExpectedEndOfInput":
                 return "Expected end of input.";
+
+            case "InvalidArgumentToFunction":
+            case "UnsupportedFunction":
+            case "UnsupportedSNBTPrimitive":
+            case "InvalidSNBTString":
+            case "InvalidUUID":
+            case "DisallowedTypeInTypedArray":
+            case "UnsupportedTypeInTypedArray":
+            case "InvalidSNBTKey":
+            case "ExpectedCompoundOrList":
+            case undefined:
             default:
                 return err?.message ?? (error as string);
         }
@@ -1449,13 +1720,13 @@ async function main(language: LanguageId): Promise<void> {
     ): monaco.editor.IMarkerData[] {
         const markers: monaco.editor.IMarkerData[] = [];
         const value: string = model.getValue();
-        const data: {
+        const data = extractSNBT(value, { ...options, keepGoingAfterError: true }) as {
             value: NBT.Compound | NBT.List<NBT.TagType>;
             startPos: number;
             endPos: number;
             remaining: string;
             errors: SNBTParseError<true>[];
-        } = extractSNBT(value, { ...options, keepGoingAfterError: true }) as any;
+        };
         if (data.errors.length > 0) {
             for (const error of data.errors) {
                 const [startLineNumber, startColumn] = error.getErrorPosition();
@@ -1464,10 +1735,10 @@ async function main(language: LanguageId): Promise<void> {
                 const errorMessage: string = getSNBTErrorMessageFromErrorOrType(error);
                 markers.push({
                     severity: errorType === "MixedListTypesNotAllowed" ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
-                    startLineNumber: startLineNumber,
-                    startColumn: startColumn,
-                    endLineNumber: endLineNumber,
-                    endColumn: endColumn,
+                    startLineNumber,
+                    startColumn,
+                    endLineNumber,
+                    endColumn,
                     message: errorMessage,
                     code: errorType ? SNBTParseErrorTypeToCode[errorType] : undefined!,
                     source: SNBTParseErrorDisplayNamespace,
@@ -1519,7 +1790,7 @@ async function main(language: LanguageId): Promise<void> {
     });
 
     monaco.languages.registerCompletionItemProvider("snbt", {
-        async provideCompletionItems(model, position, context, token) {
+        async provideCompletionItems(model, position, _context, _token) {
             const tokensProvider = await provider.getDecodedTokensProviderForLanguage(model.getLanguageId());
             if (!tokensProvider) {
                 return {
@@ -1577,14 +1848,18 @@ async function main(language: LanguageId): Promise<void> {
             console.debug("[MonacoEditorAutoCompletionData]:", tokens);
             console.debug("[MonacoEditorAutoCompletionData]:", mergedTokens);
             console.debug("[MonacoEditorAutoCompletionData]:", model, model.id, model.uri);
-            const contentType: DBEntryContentType = (new URLSearchParams(model.uri.query).get("contentType") as DBEntryContentType | null) ?? "Unknown";
+            const contentType: MCEntryContentType = (new URLSearchParams(model.uri.query).get("contentType") as MCEntryContentType | null) ?? "Unknown";
             if (tokenAtCursor) {
+                // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
                 switch (true) {
                     case tokenAtCursor.scopes.some((scope: string): boolean => scope.startsWith("support.type.property-name.") && scope.endsWith(".snbt")): {
                         const text: string = model.getLineContent(position.lineNumber).slice(tokenAtCursor.startIndex ?? 0, position.column - 1);
+                        // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check, default-case -- TEMP
                         switch (contentType) {
                             // TODO: Switch this to use NBT schemas.
                             case "LevelDat": {
+                                break;
+                                // DEBUG
                                 return {
                                     suggestions: [
                                         ...(Object.values(monaco.languages.CompletionItemKind) as monaco.languages.CompletionItemKind[])
@@ -1592,7 +1867,7 @@ async function main(language: LanguageId): Promise<void> {
                                             .map((kind) => ({
                                                 insertText: "abilities",
                                                 label: `(${kind} (${
-                                                    monaco.languages.CompletionItemKind[kind as Extract<monaco.languages.CompletionItemKind, number>]
+                                                    monaco.languages.CompletionItemKind[kind /* as Extract<monaco.languages.CompletionItemKind, number> */]
                                                 })) abilities ${JSON.stringify(text)}`,
                                                 kind /* : monaco.languages.CompletionItemKind.Property */,
                                                 range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column),
@@ -1606,6 +1881,7 @@ async function main(language: LanguageId): Promise<void> {
                     case tokenAtCursor.scopes.includes("punctuation.separator.dictionary.key-value.snbt"): {
                         return {
                             suggestions: [
+                                // TODO: Add other values like NaN, -0, -Infinity, and Infinity here.
                                 {
                                     insertText: "true",
                                     kind: monaco.languages.CompletionItemKind.Keyword,
@@ -1713,6 +1989,7 @@ async function main(language: LanguageId): Promise<void> {
                             ],
                         };
                     }
+                    // no default
                 }
             }
             return {
@@ -1745,7 +2022,7 @@ async function loadVSCodeOnigurumWASM(): Promise<ArrayBuffer> {
     return response.buffer;
 }
 
-function getSampleCodeForLanguage(language: LanguageId): string {
+function _getSampleCodeForLanguage(language: LanguageId): string {
     if (language === "python") {
         return `\
 import foo

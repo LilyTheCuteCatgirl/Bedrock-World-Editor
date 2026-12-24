@@ -1,8 +1,8 @@
 {
     "name": "bedrock-world-editor",
     "productName": "Bedrock World Editor",
-    "version": "1.0.0-beta.35",
-    "build": "BUILD.2",
+    "version": "1.0.0-beta.46",
+    "build": "BUILD.1",
     "description": "An NBT editor for Minecraft Bedrock Edition.",
     "main": ".vite/build/main.js",
     "type": "commonjs",
@@ -11,7 +11,7 @@
         "package": "electron-forge package",
         "make": "electron-forge make",
         "publish": "electron-forge publish",
-        "lint": "eslint --ext .ts,.tsx .",
+        "lint": "cross-env ESLINT_USE_FLAT_CONFIG=false eslint --ext .ts,.tsx .",
         "install": "cd node_modules/@8crafter/leveldb-zlib && npm run install",
         "version": "node scripts/resetPackageBuildNumber.mts",
         "resetBuild": "node scripts/resetPackageBuildNumber.mts",
@@ -71,6 +71,7 @@
         "@types/winreg": "^1.2.36",
         "@typescript-eslint/eslint-plugin": "^8.55.0",
         "@typescript-eslint/parser": "^8.55.0",
+        "cross-env": "^10.1.0",
         "electron": "^40.2.1",
         "eslint": "^9.39.2",
         "eslint-plugin-import": "^2.32.0",
@@ -79,7 +80,7 @@
         "prettier-plugin-markdown-list-tabwidth": "^1.2.0",
         "ts-node": "^10.9.2",
         "typescript": "^5.9.3",
-        "typescript-eslint": "^8.55.0",
+        "typescript-eslint": "^8.70.0",
         "vite": "^5.0.0",
         "vite-plugin-commonjs-externals": "^0.1.1"
     },
@@ -90,7 +91,7 @@
         "@canvas-tile-engine/renderer-canvas": "^0.4.0",
         "@electron/remote": "^2.1.3",
         "@jixun/react-hex-editor-react-16": "^0.3.5",
-        "@monaco-editor/react": "^4.8.0-rc.2",
+        "@monaco-editor/react": "^4.8.0-rc.3",
         "@octokit/rest": "^22.0.0",
         "@szhsin/react-menu": "^4.5.0",
         "about-window": "^1.15.2",
@@ -104,10 +105,10 @@
         "jquery": "^3.7.1",
         "jquery-ui": "^1.14.1",
         "json5": "^2.2.3",
-        "mcbe-leveldb": "^1.22.2",
+        "mcbe-leveldb": "^1.31.0",
         "merge-refs": "^2.0.0",
         "mime-types": "^3.0.1",
-        "monaco-editor": "^0.54.0",
+        "monaco-editor": "npm:@8crafter/monaco-editor@1.0.0-monaco.0.54.0",
         "overlayscrollbars": "^2.12.0",
         "overlayscrollbars-react": "^0.5.6",
         "preact": "^10.27.2",
@@ -117,11 +118,24 @@
         "styled-components": "5.3.6",
         "three": "^0.180.0",
         "update-electron-app": "^3.1.1",
+        "use-debounce": "^10.1.1",
         "vscode-oniguruma": "^2.0.1",
         "vscode-textmate": "^9.2.1"
+    },
+    "overrides": {
+        "@monaco-editor/react": {
+            "monaco-editor": "npm:@8crafter/monaco-editor@1.0.0-monaco.0.54.0"
+        }
     },
     "optionalDependencies": {
         "electron-installer-debian": "^3.2.0",
         "electron-installer-redhat": "^3.2.0"
+    },
+    "allowScripts": {
+        "@8crafter/leveldb-zlib": true,
+        "electron": true,
+        "electron-winstaller": true,
+        "esbuild": true,
+        "styled-components": true
     }
 }

@@ -3,18 +3,23 @@ import { app, clipboard, dialog } from "@electron/remote";
 import { ControlledMenu, MenuItem, SubMenu, type ClickEvent as ContextMenu_ClickEvent } from "@szhsin/react-menu";
 import type { SaveDialogReturnValue } from "electron";
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { JSX, RefObject, TargetedMouseEvent } from "preact";
 import _React, { render, useEffect, useRef, useState } from "preact/compat";
 import semver from "semver";
 import type { ManifestJSONSchema } from "../../src/schemaTypes/manifest.json.schema";
-import { createObservable, testForObjectExtension, type Observable } from "../../src/utils/miscUtils";
+import { createObservable, stringifyError, type Observable } from "../../src/utils/miscUtils";
 import { LoadingScreenContents } from "../app";
-import Notice from "../components/Notice";
+// import Notice from "../components/Notice";
 import { PageNavigation } from "../components/PageNavigation";
 import json5 from "json5";
+import { normalizePath, normalizePathSlashes } from "../../src/utils/pathUtils";
 const mime = require("mime-types") as typeof import("mime-types");
+
+// TODO (Important): Add support for getting the pack icon of marketplace packs.
+// TODO: Add a context menu item to open the folder location of the pack.
+// TODO (Important): Add the more informative loading screen that the Entities tab has.
 
 /**
  * Props for the {@link PacksTab} component.
@@ -26,37 +31,35 @@ export interface PacksTabProps {
 /**
  * The packs tab.
  *
+ * This tab is used to view and manage resource and behavior packs that are on the world.
+ *
  * @param props The props for the component.
  * @returns The JSX element.
  */
 export default function PacksTab(props: PacksTabProps): JSX.SpecificElement<"div"> {
-    if (!props.tab.db) return <div>The packs sub-tab is not supported for this tab, there is no associated LevelDB.</div>;
     const containerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
     const abortController: AbortController = new AbortController();
     useEffect((): (() => void) => {
         return (): void => {
             abortController.abort(new DOMException("Tab switched.", "AbortError"));
+            if (containerRef.current) render(null, containerRef.current);
         };
     });
     getPacksTabContents(props.tab, abortController.signal).then(
-        async (element: JSX.Element): Promise<void> => {
+        (element: JSX.Element): void => {
             if (!containerRef.current) return;
             render(null, containerRef.current);
             render(element, containerRef.current);
         },
-        (reason: any): void => {
+        (reason: unknown): void => {
             if (reason instanceof DOMException && reason.name === "AbortError" && reason.message === "Tab switched.") return;
             if (containerRef.current) {
+                // TODO: Replace this with a better error screen.
                 const errorElement: HTMLDivElement = document.createElement("div");
                 errorElement.style.color = "red";
                 errorElement.style.fontFamily = "monospace";
                 errorElement.style.whiteSpace = "pre";
-                errorElement.textContent =
-                    reason instanceof Error ?
-                        reason.stack?.startsWith(reason.toString()) ?
-                            reason.stack
-                        :   reason.toString() + reason.stack
-                    :   reason;
+                errorElement.textContent = stringifyError(reason);
                 render(null, containerRef.current);
                 containerRef.current.replaceChildren("Failed to load data:", errorElement);
             }
@@ -74,7 +77,7 @@ export default function PacksTab(props: PacksTabProps): JSX.SpecificElement<"div
 /**
  * The schema for the `world_resource_packs.json` and `world_behavior_packs.json` files.
  */
-type WorldXPacksJSONSchema = {
+export type WorldXPacksJSONSchema = {
     /**
      * The UUID of the pack to include.
      */
@@ -95,7 +98,7 @@ type WorldXPacksJSONSchema = {
 /**
  * The schema for the `world_resource_pack_history.json` and `world_behavior_pack_history.json` files.
  */
-type WorldXPackHistoryJSONSchema = {
+export interface WorldXPackHistoryJSONSchema {
     /**
      * The list of packs in the history.
      */
@@ -128,7 +131,7 @@ type WorldXPackHistoryJSONSchema = {
         version?: string | [major: number, minor: number, patch: number];
         [k: string]: unknown;
     }[];
-};
+}
 
 interface XPacksFolderPack {
     folderPath: string;
@@ -159,8 +162,8 @@ async function getPacksData(
         const worldResourcePacksPath: string = path.join(tab.tempPath ?? tab.path, "world_resource_packs.json");
         if (!existsSync(worldResourcePacksPath)) break loadWorldResourcePacks;
         worldResourcePacks = await readFile(worldResourcePacksPath, "utf8")
-            .then((data: string): WorldXPacksJSONSchema | undefined => json5.parse(data) as WorldXPacksJSONSchema)
-            .catch((e: any): undefined => (console.error("Error loading world_resource_packs.json:", e, "filePath:", worldResourcePacksPath), undefined));
+            .then((data: string): WorldXPacksJSONSchema | undefined => json5.parse(data))
+            .catch((e: unknown): undefined => (console.error("Error loading world_resource_packs.json:", e, "filePath:", worldResourcePacksPath), undefined));
     }
     signal.throwIfAborted();
     let worldBehaviorPacks: WorldXPacksJSONSchema | undefined;
@@ -168,8 +171,8 @@ async function getPacksData(
         const worldBehaviorPacksPath: string = path.join(tab.tempPath ?? tab.path, "world_behavior_packs.json");
         if (!existsSync(worldBehaviorPacksPath)) break loadWorldBehaviorPacks;
         worldBehaviorPacks = await readFile(worldBehaviorPacksPath, "utf8")
-            .then((data: string): WorldXPacksJSONSchema | undefined => json5.parse(data) as WorldXPacksJSONSchema)
-            .catch((e: any): undefined => (console.error("Error loading world_behavior_packs.json:", e, "filePath:", worldBehaviorPacksPath), undefined));
+            .then((data: string): WorldXPacksJSONSchema | undefined => json5.parse(data))
+            .catch((e: unknown): undefined => (console.error("Error loading world_behavior_packs.json:", e, "filePath:", worldBehaviorPacksPath), undefined));
     }
     signal.throwIfAborted();
     let worldResourcePackHistory: WorldXPackHistoryJSONSchema | undefined;
@@ -177,9 +180,9 @@ async function getPacksData(
         const worldResourcePackHistoryPath: string = path.join(tab.tempPath ?? tab.path, "world_resource_pack_history.json");
         if (!existsSync(worldResourcePackHistoryPath)) break loadWorldResourcePackHistory;
         worldResourcePackHistory = await readFile(worldResourcePackHistoryPath, "utf8")
-            .then((data: string): WorldXPackHistoryJSONSchema | undefined => json5.parse(data) as WorldXPackHistoryJSONSchema)
+            .then((data: string): WorldXPackHistoryJSONSchema | undefined => json5.parse(data))
             .catch(
-                (e: any): undefined => (
+                (e: unknown): undefined => (
                     console.error("Error loading world_resource_pack_history.json:", e, "filePath:", worldResourcePackHistoryPath),
                     undefined
                 )
@@ -191,9 +194,9 @@ async function getPacksData(
         const worldBehaviorPackHistoryPath: string = path.join(tab.tempPath ?? tab.path, "world_behavior_pack_history.json");
         if (!existsSync(worldBehaviorPackHistoryPath)) break loadWorldBehaviorPackHistory;
         worldBehaviorPackHistory = await readFile(worldBehaviorPackHistoryPath, "utf8")
-            .then((data: string): WorldXPackHistoryJSONSchema | undefined => json5.parse(data) as WorldXPackHistoryJSONSchema)
+            .then((data: string): WorldXPackHistoryJSONSchema | undefined => json5.parse(data))
             .catch(
-                (e: any): undefined => (
+                (e: unknown): undefined => (
                     console.error("Error loading world_behavior_pack_history.json:", e, "filePath:", worldBehaviorPackHistoryPath),
                     undefined
                 )
@@ -201,7 +204,7 @@ async function getPacksData(
     }
     signal.throwIfAborted();
 
-    let worldResourcePacksFolderPacks: {
+    const worldResourcePacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -209,12 +212,16 @@ async function getPacksData(
         descriptionLocales: Partial<Record<LooseAutocomplete<LocaleID>, string>> | null;
     }[] = [];
     loadWorldResourcePacksFolderPacks: {
-        // TEMP: Once the app no longer copies the behavior_packs and resource_packs folders into the temp folder, this should be only tab.path and not use tab.tempPath.
-        const worldResourcePacksFolderPath: string = path.join(tab.tempPath ?? tab.path, "resource_packs");
-        if (!existsSync(worldResourcePacksFolderPath)) break loadWorldResourcePacksFolderPacks;
+        let worldResourcePacksFolderPath: string = path.join(tab.tempPath ?? tab.path, "resource_packs");
+        if (!existsSync(worldResourcePacksFolderPath)) {
+            if (tab.tempPath === undefined) break loadWorldResourcePacksFolderPacks;
+            worldResourcePacksFolderPath = path.join(tab.path, "resource_packs");
+            if (!existsSync(worldResourcePacksFolderPath)) break loadWorldResourcePacksFolderPacks;
+        }
         for (const folder of await readdir(worldResourcePacksFolderPath)) {
             signal.throwIfAborted();
             try {
+                if (tab.pathsToRemoveOnSave.includes(`resource_packs/${folder}`)) continue;
                 if (!existsSync(path.join(worldResourcePacksFolderPath, folder, "manifest.json"))) continue;
                 const manifest: ManifestJSONSchema = json5.parse(await readFile(path.join(worldResourcePacksFolderPath, folder, "manifest.json"), "utf8"));
                 signal.throwIfAborted();
@@ -241,12 +248,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -266,7 +273,7 @@ async function getPacksData(
         }
     }
     signal.throwIfAborted();
-    let worldBehaviorPacksFolderPacks: {
+    const worldBehaviorPacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -274,12 +281,17 @@ async function getPacksData(
         descriptionLocales: Partial<Record<LooseAutocomplete<LocaleID>, string>> | null;
     }[] = [];
     loadWorldBehaviorPacksFolderPacks: {
-        // TEMP: Once the app no longer copies the behavior_packs and resource_packs folders into the temp folder, this should be only tab.path and not use tab.tempPath.
-        const worldBehaviorPacksFolderPath: string = path.join(tab.tempPath ?? tab.path, "behavior_packs");
-        if (!existsSync(worldBehaviorPacksFolderPath)) break loadWorldBehaviorPacksFolderPacks;
+        // TEMP: Once the ability to directly edit mcworld files is implemented, this needs to have handling for that.
+        let worldBehaviorPacksFolderPath: string = path.join(tab.tempPath ?? tab.path, "behavior_packs");
+        if (!existsSync(worldBehaviorPacksFolderPath)) {
+            if (tab.tempPath === undefined) break loadWorldBehaviorPacksFolderPacks;
+            worldBehaviorPacksFolderPath = path.join(tab.path, "behavior_packs");
+            if (!existsSync(worldBehaviorPacksFolderPath)) break loadWorldBehaviorPacksFolderPacks;
+        }
         for (const folder of await readdir(worldBehaviorPacksFolderPath)) {
             signal.throwIfAborted();
             try {
+                if (tab.pathsToRemoveOnSave.includes(`behavior_packs/${folder}`)) continue;
                 if (!existsSync(path.join(worldBehaviorPacksFolderPath, folder, "manifest.json"))) continue;
                 const manifest: ManifestJSONSchema = json5.parse(await readFile(path.join(worldBehaviorPacksFolderPath, folder, "manifest.json"), "utf8"));
                 signal.throwIfAborted();
@@ -306,12 +318,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -332,7 +344,7 @@ async function getPacksData(
     }
     signal.throwIfAborted();
 
-    let localResourcePacksFolderPacks: {
+    const localResourcePacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -343,8 +355,13 @@ async function getPacksData(
         if (!tab.isNonIsolatedWorld) break loadLocalResourcePacksFolderPacks;
         let localResourcePacksFolderPath: string = path.join(tab.path, "../../", "resource_packs");
         if (!existsSync(localResourcePacksFolderPath)) {
-            try {
-                const d2: string = path.dirname(path.dirname(tab.path));
+            realPathFinder: try {
+                const d1: string = path.dirname(tab.path);
+                const d2: string = path.dirname(d1);
+                if (path.basename(d2) === "MinecraftPE_Netease" && path.basename(d1) === "minecraftWorlds") {
+                    localResourcePacksFolderPath = path.join(d2, "games/com.netease/resource_packs");
+                    if (existsSync(localResourcePacksFolderPath)) break realPathFinder;
+                }
                 if (path.basename(d2) !== "com.mojang") break loadLocalResourcePacksFolderPacks;
                 const d3: string = path.dirname(d2);
                 if (path.basename(d3) !== "games") break loadLocalResourcePacksFolderPacks;
@@ -388,12 +405,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -413,7 +430,7 @@ async function getPacksData(
         }
     }
     signal.throwIfAborted();
-    let localBehaviorPacksFolderPacks: {
+    const localBehaviorPacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -424,8 +441,13 @@ async function getPacksData(
         if (!tab.isNonIsolatedWorld) break loadLocalBehaviorPacksFolderPacks;
         let localBehaviorPacksFolderPath: string = path.join(tab.path, "../../", "behavior_packs");
         if (!existsSync(localBehaviorPacksFolderPath)) {
-            try {
-                const d2: string = path.dirname(path.dirname(tab.path));
+            realPathFinder: try {
+                const d1: string = path.dirname(tab.path);
+                const d2: string = path.dirname(d1);
+                if (path.basename(d2) === "MinecraftPE_Netease" && path.basename(d1) === "minecraftWorlds") {
+                    localBehaviorPacksFolderPath = path.join(d2, "games/com.netease/behavior_packs");
+                    if (existsSync(localBehaviorPacksFolderPath)) break realPathFinder;
+                }
                 if (path.basename(d2) !== "com.mojang") break loadLocalBehaviorPacksFolderPacks;
                 const d3: string = path.dirname(d2);
                 if (path.basename(d3) !== "games") break loadLocalBehaviorPacksFolderPacks;
@@ -469,12 +491,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -495,7 +517,7 @@ async function getPacksData(
     }
     signal.throwIfAborted();
 
-    let developmentResourcePacksFolderPacks: {
+    const developmentResourcePacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -506,8 +528,13 @@ async function getPacksData(
         if (!tab.isNonIsolatedWorld) break loadDevelopmentResourcePacksFolderPacks;
         let developmentResourcePacksFolderPath: string = path.join(tab.path, "../../", "development_resource_packs");
         if (!existsSync(developmentResourcePacksFolderPath)) {
-            try {
-                const d2: string = path.dirname(path.dirname(tab.path));
+            realPathFinder: try {
+                const d1: string = path.dirname(tab.path);
+                const d2: string = path.dirname(d1);
+                if (path.basename(d2) === "MinecraftPE_Netease" && path.basename(d1) === "minecraftWorlds") {
+                    developmentResourcePacksFolderPath = path.join(d2, "games/com.netease/development_resource_packs");
+                    if (existsSync(developmentResourcePacksFolderPath)) break realPathFinder;
+                }
                 if (path.basename(d2) !== "com.mojang") break loadDevelopmentResourcePacksFolderPacks;
                 const d3: string = path.dirname(d2);
                 if (path.basename(d3) !== "games") break loadDevelopmentResourcePacksFolderPacks;
@@ -556,12 +583,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -581,7 +608,7 @@ async function getPacksData(
         }
     }
     signal.throwIfAborted();
-    let developmentBehaviorPacksFolderPacks: {
+    const developmentBehaviorPacksFolderPacks: {
         folderPath: string;
         manifest: ManifestJSONSchema;
         hasPackIcon: boolean;
@@ -592,8 +619,13 @@ async function getPacksData(
         if (!tab.isNonIsolatedWorld) break loadDevelopmentBehaviorPacksFolderPacks;
         let developmentBehaviorPacksFolderPath: string = path.join(tab.path, "../../", "development_behavior_packs");
         if (!existsSync(developmentBehaviorPacksFolderPath)) {
-            try {
-                const d2: string = path.dirname(path.dirname(tab.path));
+            realPathFinder: try {
+                const d1: string = path.dirname(tab.path);
+                const d2: string = path.dirname(d1);
+                if (path.basename(d2) === "MinecraftPE_Netease" && path.basename(d1) === "minecraftWorlds") {
+                    developmentBehaviorPacksFolderPath = path.join(d2, "games/com.netease/development_behavior_packs");
+                    if (existsSync(developmentBehaviorPacksFolderPath)) break realPathFinder;
+                }
                 if (path.basename(d2) !== "com.mojang") break loadDevelopmentBehaviorPacksFolderPacks;
                 const d3: string = path.dirname(d2);
                 if (path.basename(d3) !== "games") break loadDevelopmentBehaviorPacksFolderPacks;
@@ -642,12 +674,12 @@ async function getPacksData(
                                     const value: string = entryParts.slice(1).join("=");
                                     if (nameLocales && key === "pack.name") {
                                         packNameFound = true;
-                                        nameLocales![langFile.slice(0, -5)] = value;
+                                        nameLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                     if (descriptionLocales && key === "pack.description") {
                                         packDescriptionFound = true;
-                                        descriptionLocales![langFile.slice(0, -5)] = value;
+                                        descriptionLocales[langFile.slice(0, -5)] = value;
                                         continue;
                                     }
                                 }
@@ -702,7 +734,7 @@ function getPacksDataEntries({
     entries_inactive_behaviorPacks: PackEntry[];
 } {
     // Pack priority is: world > development > local
-    let entries_active_resourcePacks: PackEntry[] =
+    const entries_active_resourcePacks: PackEntry[] =
         worldResourcePacks?.map((pack: WorldXPacksJSONSchema[number]): PackEntry => {
             const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
                 !pack.pack_id || !pack.version ?
@@ -711,17 +743,13 @@ function getPacksDataEntries({
                         (entry: WorldXPackHistoryJSONSchema["packs"][number]): boolean =>
                             entry.uuid === pack.pack_id &&
                             !!entry.version &&
-                            semver
-                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(pack.version!))?.compareMain(normalizePackVersion(entry.version)) === 0
                     ) ?? null);
             const matchingWorldPack: XPacksFolderPack | undefined = worldResourcePacksFolderPacks.find(
                 (v: XPacksFolderPack): boolean =>
                     v.manifest.header.uuid === pack.pack_id &&
                     !!pack.version &&
-                    semver
-                        .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                        ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                    semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
             );
             const matchingDevelopmentPack: XPacksFolderPack | undefined =
                 matchingWorldPack ? undefined : (
@@ -729,9 +757,7 @@ function getPacksDataEntries({
                         (v: XPacksFolderPack): boolean =>
                             v.manifest.header.uuid === pack.pack_id &&
                             !!pack.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                     )
                 );
             const matchingLocalPack: XPacksFolderPack | undefined =
@@ -740,9 +766,7 @@ function getPacksDataEntries({
                         (v: XPacksFolderPack): boolean =>
                             v.manifest.header.uuid === pack.pack_id &&
                             !!pack.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                     )
                 );
 
@@ -803,7 +827,7 @@ function getPacksDataEntries({
             };
         }) ?? [];
 
-    let entries_active_behaviorPacks: PackEntry[] =
+    const entries_active_behaviorPacks: PackEntry[] =
         worldBehaviorPacks?.map((pack: WorldXPacksJSONSchema[number]): PackEntry => {
             const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
                 !pack.pack_id || !pack.version ?
@@ -812,17 +836,13 @@ function getPacksDataEntries({
                         (entry: WorldXPackHistoryJSONSchema["packs"][number]): boolean =>
                             entry.uuid === pack.pack_id &&
                             !!entry.version &&
-                            semver
-                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(pack.version!))?.compareMain(normalizePackVersion(entry.version)) === 0
                     ) ?? null);
             const matchingWorldPack: XPacksFolderPack | undefined = worldBehaviorPacksFolderPacks.find(
                 (v: XPacksFolderPack): boolean =>
                     v.manifest.header.uuid === pack.pack_id &&
                     !!pack.version &&
-                    semver
-                        .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                        ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                    semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
             );
             const matchingDevelopmentPack: XPacksFolderPack | undefined =
                 matchingWorldPack ? undefined : (
@@ -830,9 +850,7 @@ function getPacksDataEntries({
                         (v: XPacksFolderPack): boolean =>
                             v.manifest.header.uuid === pack.pack_id &&
                             !!pack.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                     )
                 );
             const matchingLocalPack: XPacksFolderPack | undefined =
@@ -841,9 +859,7 @@ function getPacksDataEntries({
                         (v: XPacksFolderPack): boolean =>
                             v.manifest.header.uuid === pack.pack_id &&
                             !!pack.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                     )
                 );
 
@@ -904,14 +920,12 @@ function getPacksDataEntries({
             };
         }) ?? [];
 
-    let entries_inactive_resourcePacks: PackEntry[] = [
+    const entries_inactive_resourcePacks: PackEntry[] = [
         ...(worldResourcePackHistory?.packs
             .filter(
                 (v) =>
                     !worldResourcePacks?.some(
-                        (rp) =>
-                            rp.pack_id === v.uuid &&
-                            (typeof rp.version === "string" ? rp.version === v.version : rp.version?.every((vv, i) => vv === v.version?.[i]))
+                        (rp) => rp.pack_id === v.uuid && rp.version && v.version && normalizePackVersion(rp.version) === normalizePackVersion(v.version)
                     )
             )
             .map((pack: WorldXPackHistoryJSONSchema["packs"][number]): PackEntry => {
@@ -919,9 +933,7 @@ function getPacksDataEntries({
                     (v: XPacksFolderPack): boolean =>
                         v.manifest.header.uuid === pack.pack_id &&
                         !!pack.version &&
-                        semver
-                            .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                            ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                        semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                 );
                 const matchingDevelopmentPack: XPacksFolderPack | undefined =
                     matchingWorldPack ? undefined : (
@@ -929,9 +941,7 @@ function getPacksDataEntries({
                             (v: XPacksFolderPack): boolean =>
                                 v.manifest.header.uuid === pack.pack_id &&
                                 !!pack.version &&
-                                semver
-                                    .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                    ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                                semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                         )
                     );
                 const matchingLocalPack: XPacksFolderPack | undefined =
@@ -940,9 +950,7 @@ function getPacksDataEntries({
                             (v: XPacksFolderPack): boolean =>
                                 v.manifest.header.uuid === pack.pack_id &&
                                 !!pack.version &&
-                                semver
-                                    .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                    ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                                semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                         )
                     );
 
@@ -1009,17 +1017,13 @@ function getPacksDataEntries({
                         (rp) =>
                             rp.uuid === v.manifest.header.uuid &&
                             rp.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof rp.version === "string" ? rp.version : rp.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(rp.version)) === 0
                     ) &&
                     !worldResourcePacks?.some(
                         (rp) =>
                             rp.pack_id === v.manifest.header.uuid &&
                             rp.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof rp.version === "string" ? rp.version : rp.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(rp.version)) === 0
                     )
             )
             .map((pack: (typeof worldResourcePacksFolderPacks)[number]): PackEntry => {
@@ -1043,14 +1047,12 @@ function getPacksDataEntries({
             }),
     ];
 
-    let entries_inactive_behaviorPacks: PackEntry[] = [
+    const entries_inactive_behaviorPacks: PackEntry[] = [
         ...(worldBehaviorPackHistory?.packs
             .filter(
                 (v) =>
                     !worldBehaviorPacks?.some(
-                        (rp) =>
-                            rp.pack_id === v.uuid &&
-                            (typeof rp.version === "string" ? rp.version === v.version : rp.version?.every((vv, i) => vv === v.version?.[i]))
+                        (rp) => rp.pack_id === v.uuid && rp.version && v.version && normalizePackVersion(rp.version) === normalizePackVersion(v.version)
                     )
             )
             .map((pack: WorldXPackHistoryJSONSchema["packs"][number]): PackEntry => {
@@ -1058,9 +1060,7 @@ function getPacksDataEntries({
                     (v: XPacksFolderPack): boolean =>
                         v.manifest.header.uuid === pack.pack_id &&
                         !!pack.version &&
-                        semver
-                            .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                            ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                        semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                 );
                 const matchingDevelopmentPack: XPacksFolderPack | undefined =
                     matchingWorldPack ? undefined : (
@@ -1068,9 +1068,7 @@ function getPacksDataEntries({
                             (v: XPacksFolderPack): boolean =>
                                 v.manifest.header.uuid === pack.pack_id &&
                                 !!pack.version &&
-                                semver
-                                    .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                    ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                                semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                         )
                     );
                 const matchingLocalPack: XPacksFolderPack | undefined =
@@ -1079,9 +1077,7 @@ function getPacksDataEntries({
                             (v: XPacksFolderPack): boolean =>
                                 v.manifest.header.uuid === pack.pack_id &&
                                 !!pack.version &&
-                                semver
-                                    .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                    ?.compareMain(typeof pack.version === "string" ? pack.version : pack.version.join(".")) === 0
+                                semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(pack.version)) === 0
                         )
                     );
 
@@ -1148,17 +1144,13 @@ function getPacksDataEntries({
                         (rp) =>
                             rp.uuid === v.manifest.header.uuid &&
                             rp.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof rp.version === "string" ? rp.version : rp.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(rp.version)) === 0
                     ) &&
                     !worldBehaviorPacks?.some(
                         (rp) =>
                             rp.pack_id === v.manifest.header.uuid &&
                             rp.version &&
-                            semver
-                                .parse(typeof v.manifest.header.version === "string" ? v.manifest.header.version : v.manifest.header.version.join("."))
-                                ?.compareMain(typeof rp.version === "string" ? rp.version : rp.version.join(".")) === 0
+                            semver.parse(normalizePackVersion(v.manifest.header.version))?.compareMain(normalizePackVersion(rp.version)) === 0
                     )
             )
             .map((pack: (typeof worldBehaviorPacksFolderPacks)[number]): PackEntry => {
@@ -1206,8 +1198,8 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
     } = await getPacksData(tab, signal);
 
     // REVIEW: Maybe this tab doesn't need to have async mode.
-    let asyncMode: boolean =
-        "__FORCE_ASYNC_KEY_MODE__" in window ? !!window["__FORCE_ASYNC_KEY_MODE__"]
+    const asyncMode: boolean =
+        "__FORCE_ASYNC_KEY_MODE__" in window ? !!window.__FORCE_ASYNC_KEY_MODE__
         : config.useAsyncModeInEntryViews === "auto" ?
             (worldResourcePacks?.length ?? 0) +
                 (worldBehaviorPacks?.length ?? 0) +
@@ -1260,14 +1252,14 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
     let tablesContents: JSX.Element[][] = emptyTablesContents;
     function Contents(): JSX.Element {
         const tablesContainerRef: RefObject<HTMLTableElement> = useRef<HTMLTableElement>(null);
-        const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
-        const searchRefs = {
-            searchAreaContainer: useRef<HTMLDivElement>(null),
-            searchTextBox: useRef<HTMLInputElement>(null),
-            searchTextBoxErrorPopup: useRef<HTMLDivElement>(null),
-            searchButton: useRef<HTMLButtonElement>(null),
-            helpButton: useRef<HTMLButtonElement>(null),
-        };
+        // const loadingScreenMessageContainerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+        // const searchRefs = {
+        //     searchAreaContainer: useRef<HTMLDivElement>(null),
+        //     searchTextBox: useRef<HTMLInputElement>(null),
+        //     searchTextBoxErrorPopup: useRef<HTMLDivElement>(null),
+        //     searchButton: useRef<HTMLButtonElement>(null),
+        //     helpButton: useRef<HTMLButtonElement>(null),
+        // };
         const viewOptionsRefs = {
             viewOptionsContainer: useRef<HTMLDivElement>(null),
             viewOptionsTabbedSelector: useRef<HTMLDivElement>(null),
@@ -1295,7 +1287,7 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                 },
             });
         }
-        async function loadTablesContentsInRange(sectionIndex: number, start: number, end: number): Promise<void> {
+        async function _loadTablesContentsInRange(sectionIndex: number, start: number, end: number): Promise<void> {
             if (!asyncMode) return;
             // const sectionID: (typeof ConfigConstants.views.Packs.packsTabModeToSectionIDs)[typeof mode][number] =
             //     ConfigConstants.views.Packs.packsTabModeToSectionIDs[mode][sectionIndex]!;
@@ -1315,9 +1307,9 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                                             !worldResourcePacks?.some(
                                                 (rp) =>
                                                     rp.pack_id === v.uuid &&
-                                                    (typeof rp.version === "string" ?
-                                                        rp.version === v.version
-                                                    :   rp.version?.every((vv, i) => vv === v.version?.[i]))
+                                                    rp.version &&
+                                                    v.version &&
+                                                    normalizePackVersion(rp.version) === normalizePackVersion(v.version)
                                             )
                                     ).length ?? 0);
                         case "behaviorPacks":
@@ -1328,26 +1320,29 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                                             !worldBehaviorPacks?.some(
                                                 (rp) =>
                                                     rp.pack_id === v.uuid &&
-                                                    (typeof rp.version === "string" ?
-                                                        rp.version === v.version
-                                                    :   rp.version?.every((vv, i) => vv === v.version?.[i]))
+                                                    rp.version &&
+                                                    v.version &&
+                                                    normalizePackVersion(rp.version) === normalizePackVersion(v.version)
                                             )
                                     ).length ?? 0);
+                        default:
+                            return NaN;
                     }
                 }
             );
         }
         function TablesContents(): JSX.Element {
-            let localTablesContents: Observable<JSX.Element[][]> = createObservable(
+            const localTablesContents: Observable<JSX.Element[][]> = createObservable(
                 ConfigConstants.views.Packs.packsTabModeToSectionIDs[mode].map((): [] => [])
             );
             if (asyncMode) {
-                Promise.all(
+                // TODO: Add an error handler here.
+                void Promise.all(
                     ConfigConstants.views.Packs.packsTabModeToSectionIDs[mode].map(
                         async (
                             _sectionID: (typeof ConfigConstants.views.Packs.packsTabModeToSectionIDs)[typeof mode][number],
                             index: number
-                        ): Promise<JSX.Element[]> => getTablesContentsInRange(index, 0, 20)
+                        ): Promise<JSX.Element[]> => await getTablesContentsInRange(index, 0, 20)
                     )
                 ).then((tablesContents: JSX.Element[][]): void => {
                     localTablesContents.set(tablesContents);
@@ -1359,11 +1354,15 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                         (sectionID: (typeof ConfigConstants.views.Packs.packsTabModeToSectionIDs)[typeof mode][number], index: number): JSX.Element => {
                             function Test1(): JSX.Element {
                                 const bodyRef: RefObject<HTMLTableSectionElement> = useRef<HTMLTableSectionElement>(null);
+                                useEffect((): (() => void) => {
+                                    return (): void => {
+                                        if (bodyRef.current) render(null, bodyRef.current);
+                                    };
+                                });
                                 localTablesContents.observe((tablesContents: JSX.Element[][]): void => {
                                     if (!asyncMode || !bodyRef.current) return;
-                                    let tempElement: HTMLDivElement = document.createElement("div");
-                                    render(<>{...tablesContents[index]!}</>, tempElement);
-                                    bodyRef.current.replaceChildren(...tempElement.children);
+                                    render(null, bodyRef.current);
+                                    render(<>{...tablesContents[index]!}</>, bodyRef.current);
                                 });
                                 // const [columnHeadersContextMenu_isOpen, columnHeadersContextMenu_setOpen] = useState(false);
                                 // const [columnHeadersContextMenu_anchorPoint, columnHeadersContextMenu_setAnchorPoint] = useState({ x: 0, y: 0 });
@@ -1432,7 +1431,6 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                                                                         page * 20
                                                                     );
                                                                 }
-                                                                // let tempElement: HTMLDivElement = document.createElement("div");
                                                                 render(null, bodyRef.current);
                                                                 render(
                                                                     <>
@@ -1440,9 +1438,8 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                                                                             localTablesContents.get()[index]!
                                                                         :   tablesContents[index]!.slice((page - 1) * 20, page * 20)}
                                                                     </>,
-                                                                    bodyRef.current /* tempElement */
+                                                                    bodyRef.current
                                                                 );
-                                                                // bodyRef.current.replaceChildren(...tempElement.children);
                                                             }}
                                                         />
                                                     </td>
@@ -1459,9 +1456,13 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
             );
         }
         async function updateTablesContents(reloadData: boolean): Promise<void> {
+            // TODO: Add an error handler to this function.
             if (!tablesContainerRef.current) return;
             if (reloadData) {
                 mode = config.views.packs.mode;
+                // OPTIMIZE: The packs data should only be reloaded when necessary, not from just switching modes, and maybe it should cache certain data even then.
+                render(null, tablesContainerRef.current);
+                render(<LoadingScreenContents /* messageContainerRef={loadingScreenMessageContainerRef} */ />, tablesContainerRef.current);
                 worldResourcePacks = undefined;
                 worldBehaviorPacks = undefined;
                 worldResourcePackHistory = undefined;
@@ -1529,22 +1530,21 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                     tablesContents = emptyTablesContents;
                 }
             }
-            const tempElement: HTMLDivElement = document.createElement("div");
-            render(<TablesContents />, tempElement);
-            tablesContainerRef.current.replaceChildren(...tempElement.children);
+            render(null, tablesContainerRef.current);
+            render(<TablesContents />, tablesContainerRef.current);
         }
         currentUpdateTablesContentsFunction = updateTablesContents;
         useEffect((): (() => void) => {
             function onModeChanged(): void {
-                updateTablesContents(true);
+                void updateTablesContents(true);
             }
             function onActiveModeColumnsChanged(): void {
                 if (mode !== "active") return;
-                updateTablesContents(false);
+                void updateTablesContents(false);
             }
             function onInactiveModeColumnsChanged(): void {
                 if (mode !== "inactive") return;
-                updateTablesContents(false);
+                void updateTablesContents(false);
             }
             config.on("settingChanged:views.packs.mode", onModeChanged);
             config.on("settingChanged:views.packs.modeSettings.active.sections.resourcePacks.columns", onActiveModeColumnsChanged);
@@ -1557,6 +1557,7 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                 config.off("settingChanged:views.packs.modeSettings.active.sections.behaviorPacks.columns", onActiveModeColumnsChanged);
                 config.off("settingChanged:views.packs.modeSettings.inactive.sections.resourcePacks.columns", onInactiveModeColumnsChanged);
                 config.off("settingChanged:views.packs.modeSettings.inactive.sections.behaviorPacks.columns", onInactiveModeColumnsChanged);
+                if (tablesContainerRef.current) render(null, tablesContainerRef.current);
             };
         });
         return (
@@ -1593,7 +1594,7 @@ async function getPacksTabContents(tab: TabManagerTab, signal: AbortSignal): Pro
                         </button>
                     </div>
                 </div>
-                <div style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
+                <div class="fill-available-when-contains-loading-screen" style="display: flex; flex-direction: column;" ref={tablesContainerRef}>
                     <TablesContents />
                 </div>
             </>
@@ -1665,6 +1666,13 @@ interface PackEntry {
     packNameLocales: Partial<Record<LooseAutocomplete<LocaleID>, string>> | undefined;
 }
 
+function normalizePackVersion(version: string | [major: number, minor: number, patch: number]): string {
+    if (version === undefined) return "undefined";
+    if (version instanceof Array) return version.join(".");
+    if (version.startsWith("[")) return (JSON.parse(version) as [major: number, minor: number, patch: number]).join(".");
+    return version;
+}
+
 // TODO: This should also show packs that are in the world files but not in the world_resource_packs.json, world_behavior_packs.json, world_resource_pack_history.json, or world_behavior_pack_history.json files.
 // IDEA: Add an option to open the folder of a resource or behavior pack in file explorer.
 
@@ -1689,6 +1697,7 @@ async function getPacksTabContentsRows(data: {
         case "active_resourcePacks": {
             const columns = config.views.packs.modeSettings.active.sections.resourcePacks.columns;
             return await Promise.all(
+                // eslint-disable-next-line @typescript-eslint/require-await
                 data.entries?.map(async (pack: PackEntry): Promise<JSX.Element> => {
                     // REMOVE: This should be removed once the logic to get it outside of this function is fully tested. Once this is removed, the "Loading..." messages in the table cells should be reimplemented.
                     // const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
@@ -1699,8 +1708,8 @@ async function getPacksTabContentsRows(data: {
                     //                 entry.uuid === pack.pack_id &&
                     //                 !!entry.version &&
                     //                 semver.satisfies(
-                    //                     typeof pack.version === "string" ? pack.version : pack.version!.join("."),
-                    //                     typeof entry.version === "string" ? entry.version : entry.version.join("."),
+                    //                     normalizePackVersionString(pack.version!),
+                    //                     normalizePackVersion(entry.version),
                     //                     { includePrerelease: false }
                     //                 )
                     //         ) ?? null)
@@ -1722,8 +1731,8 @@ async function getPacksTabContentsRows(data: {
                     //                 if (manifest.header.uuid !== pack.pack_id) continue;
                     //                 if (
                     //                     !semver.satisfies(
-                    //                         typeof manifest.header.version === "string" ? manifest.header.version : manifest.header.version.join("."),
-                    //                         typeof pack.version === "string" ? pack.version : pack.version.join("."),
+                    //                         normalizePackVersion(manifest.header.version),
+                    //                         normalizePackVersion(pack.version),
                     //                         { includePrerelease: false }
                     //                     )
                     //                 ) {
@@ -1746,10 +1755,10 @@ async function getPacksTabContentsRows(data: {
                         function onEntryRightClick(event: TargetedMouseEvent<HTMLTableRowElement>): void {
                             event.preventDefault();
                             event.stopPropagation();
-                            const clickPosition: { x: number; y: number } = {
-                                x: event.clientX,
-                                y: event.clientY,
-                            };
+                            // const clickPosition: { x: number; y: number } = {
+                            //     x: event.clientX,
+                            //     y: event.clientY,
+                            // };
                             // console.log(clickPosition);
 
                             copyContextMenuItemValue = null;
@@ -1781,17 +1790,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldResourcePacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldResourcePacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex === -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldResourcePacksJSON.splice(packIndex, 1);
@@ -1801,19 +1810,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_resource_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while deactivating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Deactivate Pack
                                         </MenuItem>
@@ -1826,14 +1836,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
@@ -1843,75 +1854,97 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldResourcePackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
-                                                            JSON.stringify(worldResourcePackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         {!copyContextMenuItemValue || copyContextMenuItemValue.value !== undefined || !copyContextMenuItemValue.formatOptions ?
                                             <MenuItem
-                                                onClick={async (_event: ContextMenu_ClickEvent): Promise<void> => {
+                                                onClick={(_event: ContextMenu_ClickEvent): void => {
                                                     // if (!(event.syntheticEvent.currentTarget instanceof HTMLLIElement)) return;
                                                     // event.syntheticEvent.currentTarget.ariaDisabled = "true";
                                                     // event.syntheticEvent.currentTarget.classList.add("szh-menu__item--disabled");
-                                                    if (!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined) return;
+                                                    if (copyContextMenuItemValue?.value === undefined) return;
                                                     clipboard.writeText(copyContextMenuItemValue.value);
                                                     // copyContextMenuItemValue = null;
                                                 }}
-                                                disabled={!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined}
+                                                disabled={copyContextMenuItemValue?.value === undefined}
                                             >
                                                 Copy Cell Value
                                             </MenuItem>
@@ -1934,7 +1967,7 @@ async function getPacksTabContentsRows(data: {
                                         )}
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -1977,7 +2010,7 @@ async function getPacksTabContentsRows(data: {
                                                             </td>
                                                         );
                                                     }
-                                                    const cellValue: string = typeof pack.version === "string" ? pack.version : pack.version.join(".");
+                                                    const cellValue: string = normalizePackVersion(pack.version);
                                                     return (
                                                         <td
                                                             data-copy-data={JSON.stringify({
@@ -2006,12 +2039,12 @@ async function getPacksTabContentsRows(data: {
                                                     const formattedDependenciesList: string = pack.packDetails.manifest.dependencies
                                                         .map((dependency) => {
                                                             if ("uuid" in dependency && dependency.uuid !== undefined) {
-                                                                return `${dependency.uuid}@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                                return `${dependency.uuid}@${normalizePackVersion(dependency.version!)}`;
                                                             }
                                                             if ("module_name" in dependency && dependency.module_name !== undefined) {
-                                                                return `${dependency.module_name}@${typeof dependency.version === "string" ? dependency.version : (dependency.version as number[] | undefined)?.join(".")}`;
+                                                                return `${dependency.module_name}@${normalizePackVersion(dependency.version!)}`;
                                                             }
-                                                            return `?@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                            return `?@${normalizePackVersion(dependency.version!)}`;
                                                         })
                                                         .join("\n");
                                                     return (
@@ -2027,7 +2060,8 @@ async function getPacksTabContentsRows(data: {
                                                                 title={formattedDependenciesList}
                                                                 style="color: color-mix(in lab, var(--text-color) 50%, var(--table-bg-color)); cursor: help;"
                                                             >
-                                                                {pack.packDetails.manifest.dependencies.length} dependencies
+                                                                {pack.packDetails.manifest.dependencies.length} dependenc
+                                                                {pack.packDetails.manifest.dependencies.length === 1 ? "y" : "ies"}
                                                             </span>
                                                         </td>
                                                     );
@@ -2152,10 +2186,10 @@ async function getPacksTabContentsRows(data: {
                                                         function onPackIconRightClick(event: JSX.TargetedMouseEvent<HTMLImageElement>): void {
                                                             event.preventDefault();
                                                             event.stopPropagation();
-                                                            const clickPosition: { x: number; y: number } = {
-                                                                x: event.clientX,
-                                                                y: event.clientY,
-                                                            };
+                                                            // const clickPosition: { x: number; y: number } = {
+                                                            //     x: event.clientX,
+                                                            //     y: event.clientY,
+                                                            // };
                                                             // console.log(clickPosition);
 
                                                             packIconContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
@@ -2187,7 +2221,7 @@ async function getPacksTabContentsRows(data: {
                                                                                                 buttonLabel: "Save",
                                                                                                 defaultPath: path.join(
                                                                                                     app.getPath("downloads"),
-                                                                                                    `pack_icon_${pack.pack_id}_${typeof pack.version === "string" ? pack.version : pack.version?.join(".")}.png`
+                                                                                                    `pack_icon_${pack.pack_id}_${normalizePackVersion(pack.version!)}.png`
                                                                                                 ),
                                                                                                 properties: [
                                                                                                     "showHiddenFiles",
@@ -2200,22 +2234,25 @@ async function getPacksTabContentsRows(data: {
                                                                                             });
                                                                                             if (result.canceled) return;
                                                                                             const mimeType: string | false = mime.lookup(result.filePath);
-                                                                                            if (!mimeType)
+                                                                                            if (!mimeType) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType || path.extname(result.filePath)}`
                                                                                                 );
+                                                                                            }
                                                                                             const image: Buffer | null = await readFile(pack.pack_icon!);
-                                                                                            if (!image)
+                                                                                            if (!image) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Failed to Save Image",
                                                                                                     "An error occurred while saving the image."
                                                                                                 );
-                                                                                            if ("image/png" !== mimeType)
+                                                                                            }
+                                                                                            if (mimeType !== "image/png") {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType}`
                                                                                                 );
+                                                                                            }
                                                                                             await writeFile(result.filePath, image);
                                                                                         }}
                                                                                     >
@@ -2282,6 +2319,12 @@ async function getPacksTabContentsRows(data: {
                                                     }
                                                     return <PackIconElement />;
                                                 }
+                                                default:
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                                        </td>
+                                                    );
                                             }
                                         })}
                                     </tr>
@@ -2302,17 +2345,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldResourcePacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldResourcePacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex === -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldResourcePacksJSON.splice(packIndex, 1);
@@ -2322,19 +2365,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_resource_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while deactivating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Deactivate Pack
                                         </MenuItem>
@@ -2347,14 +2391,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
@@ -2364,68 +2409,90 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldResourcePackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
-                                                            JSON.stringify(worldResourcePackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         <MenuItem disabled>Copy Cell Value</MenuItem>
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -2450,6 +2517,7 @@ async function getPacksTabContentsRows(data: {
         case "active_behaviorPacks": {
             const columns = config.views.packs.modeSettings.active.sections.behaviorPacks.columns;
             return await Promise.all(
+                // eslint-disable-next-line @typescript-eslint/require-await
                 data.entries?.map(async (pack: PackEntry): Promise<JSX.Element> => {
                     // REMOVE: This should be removed once the logic to get it outside of this function is fully tested. Once this is removed, the "Loading..." messages in the table cells should be reimplemented.
                     // const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
@@ -2460,8 +2528,8 @@ async function getPacksTabContentsRows(data: {
                     //                 entry.uuid === pack.pack_id &&
                     //                 !!entry.version &&
                     //                 semver.satisfies(
-                    //                     typeof pack.version === "string" ? pack.version : pack.version!.join("."),
-                    //                     typeof entry.version === "string" ? entry.version : entry.version.join("."),
+                    //                     normalizePackVersionString(pack.version!),
+                    //                     normalizePackVersion(entry.version),
                     //                     { includePrerelease: false }
                     //                 )
                     //         ) ?? null)
@@ -2483,8 +2551,8 @@ async function getPacksTabContentsRows(data: {
                     //                 if (manifest.header.uuid !== pack.pack_id) continue;
                     //                 if (
                     //                     !semver.satisfies(
-                    //                         typeof manifest.header.version === "string" ? manifest.header.version : manifest.header.version.join("."),
-                    //                         typeof pack.version === "string" ? pack.version : pack.version.join("."),
+                    //                         normalizePackVersion(manifest.header.version),
+                    //                         normalizePackVersion(pack.version),
                     //                         { includePrerelease: false }
                     //                     )
                     //                 ) {
@@ -2507,10 +2575,10 @@ async function getPacksTabContentsRows(data: {
                         function onEntryRightClick(event: TargetedMouseEvent<HTMLTableRowElement>): void {
                             event.preventDefault();
                             event.stopPropagation();
-                            const clickPosition: { x: number; y: number } = {
-                                x: event.clientX,
-                                y: event.clientY,
-                            };
+                            // const clickPosition: { x: number; y: number } = {
+                            //     x: event.clientX,
+                            //     y: event.clientY,
+                            // };
                             // console.log(clickPosition);
 
                             copyContextMenuItemValue = null;
@@ -2542,17 +2610,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldBehaviorPacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldBehaviorPacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex === -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldBehaviorPacksJSON.splice(packIndex, 1);
@@ -2562,19 +2630,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_behavior_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while deactivating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Deactivate Pack
                                         </MenuItem>
@@ -2587,14 +2656,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
@@ -2604,75 +2674,97 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldBehaviorPackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
-                                                            JSON.stringify(worldBehaviorPackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         {!copyContextMenuItemValue || copyContextMenuItemValue.value !== undefined || !copyContextMenuItemValue.formatOptions ?
                                             <MenuItem
-                                                onClick={async (_event: ContextMenu_ClickEvent): Promise<void> => {
+                                                onClick={(_event: ContextMenu_ClickEvent): void => {
                                                     // if (!(event.syntheticEvent.currentTarget instanceof HTMLLIElement)) return;
                                                     // event.syntheticEvent.currentTarget.ariaDisabled = "true";
                                                     // event.syntheticEvent.currentTarget.classList.add("szh-menu__item--disabled");
-                                                    if (!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined) return;
+                                                    if (copyContextMenuItemValue?.value === undefined) return;
                                                     clipboard.writeText(copyContextMenuItemValue.value);
                                                     // copyContextMenuItemValue = null;
                                                 }}
-                                                disabled={!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined}
+                                                disabled={copyContextMenuItemValue?.value === undefined}
                                             >
                                                 Copy Cell Value
                                             </MenuItem>
@@ -2695,7 +2787,7 @@ async function getPacksTabContentsRows(data: {
                                         )}
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -2738,7 +2830,7 @@ async function getPacksTabContentsRows(data: {
                                                             </td>
                                                         );
                                                     }
-                                                    const cellValue: string = typeof pack.version === "string" ? pack.version : pack.version.join(".");
+                                                    const cellValue: string = normalizePackVersion(pack.version);
                                                     return (
                                                         <td
                                                             data-copy-data={JSON.stringify({
@@ -2767,12 +2859,12 @@ async function getPacksTabContentsRows(data: {
                                                     const formattedDependenciesList: string = pack.packDetails.manifest.dependencies
                                                         .map((dependency) => {
                                                             if ("uuid" in dependency && dependency.uuid !== undefined) {
-                                                                return `${dependency.uuid}@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                                return `${dependency.uuid}@${normalizePackVersion(dependency.version!)}`;
                                                             }
                                                             if ("module_name" in dependency && dependency.module_name !== undefined) {
-                                                                return `${dependency.module_name}@${typeof dependency.version === "string" ? dependency.version : (dependency.version as number[] | undefined)?.join(".")}`;
+                                                                return `${dependency.module_name}@${normalizePackVersion(dependency.version!)}`;
                                                             }
-                                                            return `?@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                            return `?@${normalizePackVersion(dependency.version!)}`;
                                                         })
                                                         .join("\n");
                                                     return (
@@ -2788,7 +2880,8 @@ async function getPacksTabContentsRows(data: {
                                                                 title={formattedDependenciesList}
                                                                 style="color: color-mix(in lab, var(--text-color) 50%, var(--table-bg-color)); cursor: help;"
                                                             >
-                                                                {pack.packDetails.manifest.dependencies.length} dependencies
+                                                                {pack.packDetails.manifest.dependencies.length} dependenc
+                                                                {pack.packDetails.manifest.dependencies.length === 1 ? "y" : "ies"}
                                                             </span>
                                                         </td>
                                                     );
@@ -2913,10 +3006,10 @@ async function getPacksTabContentsRows(data: {
                                                         function onPackIconRightClick(event: JSX.TargetedMouseEvent<HTMLImageElement>): void {
                                                             event.preventDefault();
                                                             event.stopPropagation();
-                                                            const clickPosition: { x: number; y: number } = {
-                                                                x: event.clientX,
-                                                                y: event.clientY,
-                                                            };
+                                                            // const clickPosition: { x: number; y: number } = {
+                                                            //     x: event.clientX,
+                                                            //     y: event.clientY,
+                                                            // };
                                                             // console.log(clickPosition);
 
                                                             packIconContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
@@ -2948,7 +3041,7 @@ async function getPacksTabContentsRows(data: {
                                                                                                 buttonLabel: "Save",
                                                                                                 defaultPath: path.join(
                                                                                                     app.getPath("downloads"),
-                                                                                                    `pack_icon_${pack.pack_id}_${typeof pack.version === "string" ? pack.version : pack.version?.join(".")}.png`
+                                                                                                    `pack_icon_${pack.pack_id}_${normalizePackVersion(pack.version!)}.png`
                                                                                                 ),
                                                                                                 properties: [
                                                                                                     "showHiddenFiles",
@@ -2961,22 +3054,25 @@ async function getPacksTabContentsRows(data: {
                                                                                             });
                                                                                             if (result.canceled) return;
                                                                                             const mimeType: string | false = mime.lookup(result.filePath);
-                                                                                            if (!mimeType)
+                                                                                            if (!mimeType) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType || path.extname(result.filePath)}`
                                                                                                 );
+                                                                                            }
                                                                                             const image: Buffer | null = await readFile(pack.pack_icon!);
-                                                                                            if (!image)
+                                                                                            if (!image) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Failed to Save Image",
                                                                                                     "An error occurred while saving the image."
                                                                                                 );
-                                                                                            if ("image/png" !== mimeType)
+                                                                                            }
+                                                                                            if (mimeType !== "image/png") {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType}`
                                                                                                 );
+                                                                                            }
                                                                                             await writeFile(result.filePath, image);
                                                                                         }}
                                                                                     >
@@ -3043,6 +3139,12 @@ async function getPacksTabContentsRows(data: {
                                                     }
                                                     return <PackIconElement />;
                                                 }
+                                                default:
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                                        </td>
+                                                    );
                                             }
                                         })}
                                     </tr>
@@ -3063,17 +3165,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldBehaviorPacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldBehaviorPacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex === -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldBehaviorPacksJSON.splice(packIndex, 1);
@@ -3083,19 +3185,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_behavior_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while deactivating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while deactivating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Deactivate Pack
                                         </MenuItem>
@@ -3108,14 +3211,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
@@ -3125,68 +3229,90 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldBehaviorPackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
-                                                            JSON.stringify(worldBehaviorPackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         <MenuItem disabled>Copy Cell Value</MenuItem>
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -3211,6 +3337,7 @@ async function getPacksTabContentsRows(data: {
         case "inactive_resourcePacks": {
             const columns = config.views.packs.modeSettings.inactive.sections.resourcePacks.columns;
             return await Promise.all(
+                // eslint-disable-next-line @typescript-eslint/require-await
                 data.entries?.map(async (pack: PackEntry): Promise<JSX.Element> => {
                     // REMOVE: This should be removed once the logic to get it outside of this function is fully tested. Once this is removed, the "Loading..." messages in the table cells should be reimplemented.
                     // const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
@@ -3221,8 +3348,8 @@ async function getPacksTabContentsRows(data: {
                     //                 entry.uuid === pack.pack_id &&
                     //                 !!entry.version &&
                     //                 semver.satisfies(
-                    //                     typeof pack.version === "string" ? pack.version : pack.version!.join("."),
-                    //                     typeof entry.version === "string" ? entry.version : entry.version.join("."),
+                    //                     normalizePackVersionString(pack.version!),
+                    //                     normalizePackVersion(entry.version),
                     //                     { includePrerelease: false }
                     //                 )
                     //         ) ?? null)
@@ -3244,8 +3371,8 @@ async function getPacksTabContentsRows(data: {
                     //                 if (manifest.header.uuid !== pack.pack_id) continue;
                     //                 if (
                     //                     !semver.satisfies(
-                    //                         typeof manifest.header.version === "string" ? manifest.header.version : manifest.header.version.join("."),
-                    //                         typeof pack.version === "string" ? pack.version : pack.version.join("."),
+                    //                         normalizePackVersion(manifest.header.version),
+                    //                         normalizePackVersion(pack.version),
                     //                         { includePrerelease: false }
                     //                     )
                     //                 ) {
@@ -3268,10 +3395,10 @@ async function getPacksTabContentsRows(data: {
                         function onEntryRightClick(event: TargetedMouseEvent<HTMLTableRowElement>): void {
                             event.preventDefault();
                             event.stopPropagation();
-                            const clickPosition: { x: number; y: number } = {
-                                x: event.clientX,
-                                y: event.clientY,
-                            };
+                            // const clickPosition: { x: number; y: number } = {
+                            //     x: event.clientX,
+                            //     y: event.clientY,
+                            // };
                             // console.log(clickPosition);
 
                             copyContextMenuItemValue = null;
@@ -3305,17 +3432,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldResourcePacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldResourcePacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex !== -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldResourcePacksJSON.push({
@@ -3328,19 +3455,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_resource_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while activating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while activating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while activating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Activate Pack
                                         </MenuItem>
@@ -3353,14 +3481,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
@@ -3370,75 +3499,97 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldResourcePackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
-                                                            JSON.stringify(worldResourcePackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         {!copyContextMenuItemValue || copyContextMenuItemValue.value !== undefined || !copyContextMenuItemValue.formatOptions ?
                                             <MenuItem
-                                                onClick={async (_event: ContextMenu_ClickEvent): Promise<void> => {
+                                                onClick={(_event: ContextMenu_ClickEvent): void => {
                                                     // if (!(event.syntheticEvent.currentTarget instanceof HTMLLIElement)) return;
                                                     // event.syntheticEvent.currentTarget.ariaDisabled = "true";
                                                     // event.syntheticEvent.currentTarget.classList.add("szh-menu__item--disabled");
-                                                    if (!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined) return;
+                                                    if (copyContextMenuItemValue?.value === undefined) return;
                                                     clipboard.writeText(copyContextMenuItemValue.value);
                                                     // copyContextMenuItemValue = null;
                                                 }}
-                                                disabled={!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined}
+                                                disabled={copyContextMenuItemValue?.value === undefined}
                                             >
                                                 Copy Cell Value
                                             </MenuItem>
@@ -3461,7 +3612,7 @@ async function getPacksTabContentsRows(data: {
                                         )}
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -3504,7 +3655,7 @@ async function getPacksTabContentsRows(data: {
                                                             </td>
                                                         );
                                                     }
-                                                    const cellValue: string = typeof pack.version === "string" ? pack.version : pack.version.join(".");
+                                                    const cellValue: string = normalizePackVersion(pack.version);
                                                     return (
                                                         <td
                                                             data-copy-data={JSON.stringify({
@@ -3533,12 +3684,12 @@ async function getPacksTabContentsRows(data: {
                                                     const formattedDependenciesList: string = pack.packDetails.manifest.dependencies
                                                         .map((dependency) => {
                                                             if ("uuid" in dependency && dependency.uuid !== undefined) {
-                                                                return `${dependency.uuid}@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                                return `${dependency.uuid}@${normalizePackVersion(dependency.version!)}`;
                                                             }
                                                             if ("module_name" in dependency && dependency.module_name !== undefined) {
-                                                                return `${dependency.module_name}@${typeof dependency.version === "string" ? dependency.version : (dependency.version as number[] | undefined)?.join(".")}`;
+                                                                return `${dependency.module_name}@${normalizePackVersion(dependency.version!)}`;
                                                             }
-                                                            return `?@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                            return `?@${normalizePackVersion(dependency.version!)}`;
                                                         })
                                                         .join("\n");
                                                     return (
@@ -3554,7 +3705,8 @@ async function getPacksTabContentsRows(data: {
                                                                 title={formattedDependenciesList}
                                                                 style="color: color-mix(in lab, var(--text-color) 50%, var(--table-bg-color)); cursor: help;"
                                                             >
-                                                                {pack.packDetails.manifest.dependencies.length} dependencies
+                                                                {pack.packDetails.manifest.dependencies.length} dependenc
+                                                                {pack.packDetails.manifest.dependencies.length === 1 ? "y" : "ies"}
                                                             </span>
                                                         </td>
                                                     );
@@ -3684,10 +3836,10 @@ async function getPacksTabContentsRows(data: {
                                                         function onPackIconRightClick(event: JSX.TargetedMouseEvent<HTMLImageElement>): void {
                                                             event.preventDefault();
                                                             event.stopPropagation();
-                                                            const clickPosition: { x: number; y: number } = {
-                                                                x: event.clientX,
-                                                                y: event.clientY,
-                                                            };
+                                                            // const clickPosition: { x: number; y: number } = {
+                                                            //     x: event.clientX,
+                                                            //     y: event.clientY,
+                                                            // };
                                                             // console.log(clickPosition);
 
                                                             packIconContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
@@ -3719,7 +3871,7 @@ async function getPacksTabContentsRows(data: {
                                                                                                 buttonLabel: "Save",
                                                                                                 defaultPath: path.join(
                                                                                                     app.getPath("downloads"),
-                                                                                                    `pack_icon_${pack.pack_id}_${typeof pack.version === "string" ? pack.version : pack.version?.join(".")}.png`
+                                                                                                    `pack_icon_${pack.pack_id}_${normalizePackVersion(pack.version!)}.png`
                                                                                                 ),
                                                                                                 properties: [
                                                                                                     "showHiddenFiles",
@@ -3732,22 +3884,25 @@ async function getPacksTabContentsRows(data: {
                                                                                             });
                                                                                             if (result.canceled) return;
                                                                                             const mimeType: string | false = mime.lookup(result.filePath);
-                                                                                            if (!mimeType)
+                                                                                            if (!mimeType) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType || path.extname(result.filePath)}`
                                                                                                 );
+                                                                                            }
                                                                                             const image: Buffer | null = await readFile(pack.pack_icon!);
-                                                                                            if (!image)
+                                                                                            if (!image) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Failed to Save Image",
                                                                                                     "An error occurred while saving the image."
                                                                                                 );
-                                                                                            if ("image/png" !== mimeType)
+                                                                                            }
+                                                                                            if (mimeType !== "image/png") {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType}`
                                                                                                 );
+                                                                                            }
                                                                                             await writeFile(result.filePath, image);
                                                                                         }}
                                                                                     >
@@ -3814,6 +3969,12 @@ async function getPacksTabContentsRows(data: {
                                                     }
                                                     return <PackIconElement />;
                                                 }
+                                                default:
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                                        </td>
+                                                    );
                                             }
                                         })}
                                     </tr>
@@ -3836,17 +3997,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldResourcePacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldResourcePacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex !== -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldResourcePacksJSON.push({
@@ -3859,19 +4020,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_resource_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while activating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while activating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while activating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Activate Pack
                                         </MenuItem>
@@ -3884,14 +4046,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
@@ -3901,68 +4064,90 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldResourcePackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldResourcePackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldResourcePackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_resource_pack_history.json"),
-                                                            JSON.stringify(worldResourcePackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_resource_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         <MenuItem disabled>Copy Cell Value</MenuItem>
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -3987,6 +4172,7 @@ async function getPacksTabContentsRows(data: {
         case "inactive_behaviorPacks": {
             const columns = config.views.packs.modeSettings.inactive.sections.behaviorPacks.columns;
             return await Promise.all(
+                // eslint-disable-next-line @typescript-eslint/require-await
                 data.entries?.map(async (pack: PackEntry): Promise<JSX.Element> => {
                     // REMOVE: This should be removed once the logic to get it outside of this function is fully tested. Once this is removed, the "Loading..." messages in the table cells should be reimplemented.
                     // const historyEntry: WorldXPackHistoryJSONSchema["packs"][number] | null =
@@ -3997,8 +4183,8 @@ async function getPacksTabContentsRows(data: {
                     //                 entry.uuid === pack.pack_id &&
                     //                 !!entry.version &&
                     //                 semver.satisfies(
-                    //                     typeof pack.version === "string" ? pack.version : pack.version!.join("."),
-                    //                     typeof entry.version === "string" ? entry.version : entry.version.join("."),
+                    //                     normalizePackVersionString(pack.version!),
+                    //                     normalizePackVersion(entry.version),
                     //                     { includePrerelease: false }
                     //                 )
                     //         ) ?? null)
@@ -4020,8 +4206,8 @@ async function getPacksTabContentsRows(data: {
                     //                 if (manifest.header.uuid !== pack.pack_id) continue;
                     //                 if (
                     //                     !semver.satisfies(
-                    //                         typeof manifest.header.version === "string" ? manifest.header.version : manifest.header.version.join("."),
-                    //                         typeof pack.version === "string" ? pack.version : pack.version.join("."),
+                    //                         normalizePackVersion(manifest.header.version),
+                    //                         normalizePackVersion(pack.version),
                     //                         { includePrerelease: false }
                     //                     )
                     //                 ) {
@@ -4044,10 +4230,10 @@ async function getPacksTabContentsRows(data: {
                         function onEntryRightClick(event: TargetedMouseEvent<HTMLTableRowElement>): void {
                             event.preventDefault();
                             event.stopPropagation();
-                            const clickPosition: { x: number; y: number } = {
-                                x: event.clientX,
-                                y: event.clientY,
-                            };
+                            // const clickPosition: { x: number; y: number } = {
+                            //     x: event.clientX,
+                            //     y: event.clientY,
+                            // };
                             // console.log(clickPosition);
 
                             copyContextMenuItemValue = null;
@@ -4081,17 +4267,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldBehaviorPacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldBehaviorPacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex !== -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldBehaviorPacksJSON.push({
@@ -4104,19 +4290,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_behavior_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while activating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while activating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while activating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Activate Pack
                                         </MenuItem>
@@ -4129,14 +4316,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
@@ -4146,75 +4334,97 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldBehaviorPackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
-                                                            JSON.stringify(worldBehaviorPackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         {!copyContextMenuItemValue || copyContextMenuItemValue.value !== undefined || !copyContextMenuItemValue.formatOptions ?
                                             <MenuItem
-                                                onClick={async (_event: ContextMenu_ClickEvent): Promise<void> => {
+                                                onClick={(_event: ContextMenu_ClickEvent): void => {
                                                     // if (!(event.syntheticEvent.currentTarget instanceof HTMLLIElement)) return;
                                                     // event.syntheticEvent.currentTarget.ariaDisabled = "true";
                                                     // event.syntheticEvent.currentTarget.classList.add("szh-menu__item--disabled");
-                                                    if (!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined) return;
+                                                    if (copyContextMenuItemValue?.value === undefined) return;
                                                     clipboard.writeText(copyContextMenuItemValue.value);
                                                     // copyContextMenuItemValue = null;
                                                 }}
-                                                disabled={!copyContextMenuItemValue || copyContextMenuItemValue.value === undefined}
+                                                disabled={copyContextMenuItemValue?.value === undefined}
                                             >
                                                 Copy Cell Value
                                             </MenuItem>
@@ -4237,7 +4447,7 @@ async function getPacksTabContentsRows(data: {
                                         )}
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -4280,7 +4490,7 @@ async function getPacksTabContentsRows(data: {
                                                             </td>
                                                         );
                                                     }
-                                                    const cellValue: string = typeof pack.version === "string" ? pack.version : pack.version.join(".");
+                                                    const cellValue: string = normalizePackVersion(pack.version);
                                                     return (
                                                         <td
                                                             data-copy-data={JSON.stringify({
@@ -4309,12 +4519,12 @@ async function getPacksTabContentsRows(data: {
                                                     const formattedDependenciesList: string = pack.packDetails.manifest.dependencies
                                                         .map((dependency) => {
                                                             if ("uuid" in dependency && dependency.uuid !== undefined) {
-                                                                return `${dependency.uuid}@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                                return `${dependency.uuid}@${normalizePackVersion(dependency.version!)}`;
                                                             }
                                                             if ("module_name" in dependency && dependency.module_name !== undefined) {
-                                                                return `${dependency.module_name}@${typeof dependency.version === "string" ? dependency.version : (dependency.version as number[] | undefined)?.join(".")}`;
+                                                                return `${dependency.module_name}@${normalizePackVersion(dependency.version!)}`;
                                                             }
-                                                            return `?@${typeof dependency.version === "string" ? dependency.version : dependency.version?.join(".")}`;
+                                                            return `?@${normalizePackVersion(dependency.version!)}`;
                                                         })
                                                         .join("\n");
                                                     return (
@@ -4330,7 +4540,8 @@ async function getPacksTabContentsRows(data: {
                                                                 title={formattedDependenciesList}
                                                                 style="color: color-mix(in lab, var(--text-color) 50%, var(--table-bg-color)); cursor: help;"
                                                             >
-                                                                {pack.packDetails.manifest.dependencies.length} dependencies
+                                                                {pack.packDetails.manifest.dependencies.length} dependenc
+                                                                {pack.packDetails.manifest.dependencies.length === 1 ? "y" : "ies"}
                                                             </span>
                                                         </td>
                                                     );
@@ -4460,10 +4671,10 @@ async function getPacksTabContentsRows(data: {
                                                         function onPackIconRightClick(event: JSX.TargetedMouseEvent<HTMLImageElement>): void {
                                                             event.preventDefault();
                                                             event.stopPropagation();
-                                                            const clickPosition: { x: number; y: number } = {
-                                                                x: event.clientX,
-                                                                y: event.clientY,
-                                                            };
+                                                            // const clickPosition: { x: number; y: number } = {
+                                                            //     x: event.clientX,
+                                                            //     y: event.clientY,
+                                                            // };
                                                             // console.log(clickPosition);
 
                                                             packIconContextMenu_setAnchorPoint({ x: event.clientX, y: event.clientY });
@@ -4495,7 +4706,7 @@ async function getPacksTabContentsRows(data: {
                                                                                                 buttonLabel: "Save",
                                                                                                 defaultPath: path.join(
                                                                                                     app.getPath("downloads"),
-                                                                                                    `pack_icon_${pack.pack_id}_${typeof pack.version === "string" ? pack.version : pack.version?.join(".")}.png`
+                                                                                                    `pack_icon_${pack.pack_id}_${normalizePackVersion(pack.version!)}.png`
                                                                                                 ),
                                                                                                 properties: [
                                                                                                     "showHiddenFiles",
@@ -4508,22 +4719,25 @@ async function getPacksTabContentsRows(data: {
                                                                                             });
                                                                                             if (result.canceled) return;
                                                                                             const mimeType: string | false = mime.lookup(result.filePath);
-                                                                                            if (!mimeType)
+                                                                                            if (!mimeType) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType || path.extname(result.filePath)}`
                                                                                                 );
+                                                                                            }
                                                                                             const image: Buffer | null = await readFile(pack.pack_icon!);
-                                                                                            if (!image)
+                                                                                            if (!image) {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Failed to Save Image",
                                                                                                     "An error occurred while saving the image."
                                                                                                 );
-                                                                                            if ("image/png" !== mimeType)
+                                                                                            }
+                                                                                            if (mimeType !== "image/png") {
                                                                                                 return void dialog.showErrorBox(
                                                                                                     "Unsupported Image Type",
                                                                                                     `Unsupported image type: ${mimeType}`
                                                                                                 );
+                                                                                            }
                                                                                             await writeFile(result.filePath, image);
                                                                                         }}
                                                                                     >
@@ -4590,6 +4804,12 @@ async function getPacksTabContentsRows(data: {
                                                     }
                                                     return <PackIconElement />;
                                                 }
+                                                default:
+                                                    return (
+                                                        <td>
+                                                            <span style="color: red;">ERROR: MISSING COLUMN HANDLER</span>
+                                                        </td>
+                                                    );
                                             }
                                         })}
                                     </tr>
@@ -4612,17 +4832,17 @@ async function getPacksTabContentsRows(data: {
                                                 try {
                                                     const worldBehaviorPacksJSON: WorldXPacksJSONSchema = json5.parse(
                                                         await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_packs.json"), "utf-8")
-                                                    ) as WorldXPacksJSONSchema;
+                                                    );
                                                     const packIndex: number = worldBehaviorPacksJSON.findIndex(
                                                         (entry) =>
                                                             entry.pack_id === pack.pack_id &&
                                                             !!entry.version &&
                                                             semver
-                                                                .parse(typeof pack.version === "string" ? pack.version : pack.version!.join("."))
-                                                                ?.compareMain(typeof entry.version === "string" ? entry.version : entry.version.join(".")) === 0
+                                                                .parse(normalizePackVersion(pack.version!))
+                                                                ?.compareMain(normalizePackVersion(entry.version)) === 0
                                                     );
                                                     if (packIndex !== -1) {
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                         return;
                                                     }
                                                     worldBehaviorPacksJSON.push({
@@ -4635,19 +4855,20 @@ async function getPacksTabContentsRows(data: {
                                                         "utf-8"
                                                     );
                                                     data.tab.setFileAsModified("world_behavior_packs.json");
-                                                    data.updateTablesContents?.(true);
+                                                    void data.updateTablesContents?.(true);
                                                 } catch (e) {
                                                     console.error("Error while activating pack:", e, "pack:", pack);
-                                                    dialog.showMessageBox({
+                                                    void dialog.showMessageBox({
                                                         type: "error",
                                                         title: "Error",
-                                                        message: `An error occured while activating the pack. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                        message: `An error occurred while activating the pack. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version)})`,
                                                         detail: String(e),
                                                         buttons: ["OK"],
                                                         noLink: true,
                                                     });
                                                 }
                                             }}
+                                            hidden={data.tab.readonly}
                                         >
                                             Activate Pack
                                         </MenuItem>
@@ -4660,14 +4881,15 @@ async function getPacksTabContentsRows(data: {
                                                                 path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
                                                                 "utf-8"
                                                             )
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
+                                                        );
+                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex(
+                                                            (entry) =>
+                                                                pack.version &&
+                                                                entry.version &&
+                                                                normalizePackVersion(pack.version) === normalizePackVersion(entry.version)
                                                         );
                                                         if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
+                                                            void data.updateTablesContents?.(true);
                                                             return;
                                                         }
                                                         worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
@@ -4677,68 +4899,90 @@ async function getPacksTabContentsRows(data: {
                                                             "utf-8"
                                                         );
                                                         data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from history:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from history. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From History
                                             </MenuItem>
                                         )}
-                                        {/* TODO */}
-                                        {/* {pack.packDetails?.storageLocation === "world" && (
+                                        {pack.packDetails?.storageLocation === "world" && (
                                             <MenuItem
                                                 onClick={async (): Promise<void> => {
                                                     try {
-                                                        const worldBehaviorPackHistoryJSON: WorldXPackHistoryJSONSchema = json5.parse(
-                                                            await readFile(path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"), "utf-8")
-                                                        ) as WorldXPackHistoryJSONSchema;
-                                                        const packIndex: number = worldBehaviorPackHistoryJSON.packs.findIndex((entry) =>
-                                                            typeof pack.version === "string" ?
-                                                                pack.version === entry.version
-                                                            :   !!pack.version?.every((vv, i) => vv === entry.version?.[i])
-                                                        );
-                                                        if (packIndex === -1) {
-                                                            data.updateTablesContents?.(true);
-                                                            return;
+                                                        switch (data.tab.mode) {
+                                                            case TabManagerTabMode.Copy:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Direct:
+                                                                await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                break;
+                                                            case TabManagerTabMode.CopyUntilSave:
+                                                                if (
+                                                                    data.tab.tempPath !== undefined &&
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.tempPath))
+                                                                ) {
+                                                                    await rm(pack.packDetails!.folderPath, { force: true, recursive: true });
+                                                                    // throw new Error(
+                                                                    //     "Found pack path is in the temporary folder but the mode is set to CopyUntilSave."
+                                                                    // );
+                                                                } else if (
+                                                                    normalizePath(pack.packDetails!.folderPath).startsWith(normalizePath(data.tab.path))
+                                                                ) {
+                                                                    data.tab.pathsToRemoveOnSave.push(
+                                                                        normalizePathSlashes(
+                                                                            path.relative(
+                                                                                normalizePathSlashes(data.tab.path),
+                                                                                normalizePathSlashes(pack.packDetails!.folderPath)
+                                                                            )
+                                                                        )
+                                                                    );
+                                                                } else {
+                                                                    throw new Error(
+                                                                        `Found pack path is not in the temporary folder or the original folder: ${pack.packDetails!.folderPath}`
+                                                                    );
+                                                                }
+                                                                data.tab.setLevelDBIsModified(); // TEMP: This is just until there is a proper method for this.
+                                                                break;
+                                                            case TabManagerTabMode.Readonly:
+                                                            case TabManagerTabMode.ReadonlyDirect:
+                                                            default:
+                                                                return;
                                                         }
-                                                        worldBehaviorPackHistoryJSON.packs.splice(packIndex, 1);
-                                                        await writeFile(
-                                                            path.join(data.tab.tempPath ?? data.tab.path, "world_behavior_pack_history.json"),
-                                                            JSON.stringify(worldBehaviorPackHistoryJSON, null, 4),
-                                                            "utf-8"
-                                                        );
-                                                        data.tab.setFileAsModified("world_behavior_pack_history.json");
-                                                        data.updateTablesContents?.(true);
+                                                        void data.updateTablesContents?.(true);
                                                     } catch (e) {
                                                         console.error("Error while deleting pack from world files:", e, "pack:", pack);
-                                                        dialog.showMessageBox({
+                                                        void dialog.showMessageBox({
                                                             type: "error",
                                                             title: "Error",
-                                                            message: `An error occured while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${pack.version})`,
+                                                            message: `An error occurred while deleting the pack from the world files. (UUID: ${pack.pack_id}, Version: ${normalizePackVersion(pack.version!)})`,
                                                             detail: String(e),
                                                             buttons: ["OK"],
                                                             noLink: true,
                                                         });
                                                     }
                                                 }}
+                                                hidden={data.tab.readonly}
                                             >
                                                 Delete Pack From World Files
                                             </MenuItem>
-                                        )} */}
+                                        )}
                                         <MenuItem disabled>Copy Cell Value</MenuItem>
                                     </ControlledMenu>
                                     <tr
-                                        data-key={`${pack.pack_id}@${pack.version}`}
+                                        data-key={`${pack.pack_id}@${normalizePackVersion(pack.version!)}`}
                                         onDblClick={onEntryRightClick}
                                         onClick={(event: TargetedMouseEvent<HTMLTableRowElement>): void => {
                                             // Treat Alt+Click as a middle click.
@@ -4760,5 +5004,7 @@ async function getPacksTabContentsRows(data: {
                 }) ?? []
             );
         }
+        // TODO: Maybe add an error message here?
+        // no default
     }
 }

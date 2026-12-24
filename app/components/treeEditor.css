@@ -32,17 +32,17 @@
     align-items: center;
 }
 
-.treeEditorTreeNodeHeader:hover:not(:has(input:hover)):not(:has(.treeEditorTreeNodeHeaderName:hover)):not(:has(.treeEditorTreeNodeHeaderValue:hover)):not(
-        :has(.treeEditorTreeNodeHeaderNameTextBox.visible)
-    ):not(:has(.treeEditorTreeNodeHeaderValueTextBox.visible)),
-.treeEditorOuterContainer.treeEditorReadonly .treeEditorTreeNodeHeader {
+.treeEditorTreeNodeHeader:hover:not(:has(input:hover)):not(:has(.treeEditorTreeNodeHeaderName:not(.readonlyTreeEditorTreeNodeHeaderName):hover)):not(
+        :has(.treeEditorTreeNodeHeaderValue:not(.readonlyTreeEditorTreeNodeHeaderValue):hover)
+    ):not(:has(.treeEditorTreeNodeHeaderNameTextBox.visible)):not(:has(.treeEditorTreeNodeHeaderValueTextBox.visible)),
+.treeEditorOuterContainer.treeEditorReadonly .treeEditorTreeNodeHeader:hover {
     background-color: var(--alternating-bg-hover-color);
 }
 
-.treeEditorTreeNodeHeader.selected:hover:not(:has(input:hover)):not(:has(.treeEditorTreeNodeHeaderName:hover)):not(:has(.treeEditorTreeNodeHeaderValue:hover)):not(
-        :has(.treeEditorTreeNodeHeaderNameTextBox.visible)
-    ):not(:has(.treeEditorTreeNodeHeaderValueTextBox.visible)),
-.treeEditorOuterContainer.treeEditorReadonly .treeEditorTreeNodeHeader.selected {
+.treeEditorTreeNodeHeader.selected:hover:not(:has(input:hover)):not(:has(.treeEditorTreeNodeHeaderName:not(.readonlyTreeEditorTreeNodeHeaderName):hover)):not(
+        :has(.treeEditorTreeNodeHeaderValue:not(.readonlyTreeEditorTreeNodeHeaderValue):hover)
+    ):not(:has(.treeEditorTreeNodeHeaderNameTextBox.visible)):not(:has(.treeEditorTreeNodeHeaderValueTextBox.visible)),
+.treeEditorOuterContainer.treeEditorReadonly .treeEditorTreeNodeHeader.selected:hover {
     background-color: var(--alternating-bg-selected-hover-color);
 }
 
@@ -103,19 +103,32 @@
     -webkit-user-drag: none;
 }
 
-.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeaderName:hover,
-.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeaderValue:hover {
+.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeaderName:hover:not(.readonlyTreeEditorTreeNodeHeaderName),
+.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeaderValue:hover:not(.readonlyTreeEditorTreeNodeHeaderValue) {
     background-color: #8882;
 }
 
-.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeader.selected .treeEditorTreeNodeHeaderName:hover,
-.treeEditorOuterContainer:not(.treeEditorReadonly) .treeEditorTreeNodeHeader.selected .treeEditorTreeNodeHeaderValue:hover {
-    background-color: #FFF2;
+.treeEditorOuterContainer:not(.treeEditorReadonly)
+    .treeEditorTreeNodeHeader.selected
+    .treeEditorTreeNodeHeaderName:hover:not(.readonlyTreeEditorTreeNodeHeaderName),
+.treeEditorOuterContainer:not(.treeEditorReadonly)
+    .treeEditorTreeNodeHeader.selected
+    .treeEditorTreeNodeHeaderValue:hover:not(.readonlyTreeEditorTreeNodeHeaderValue) {
+    background-color: #fff2;
 }
 
 .treeEditorTreeNodeHeaderNameTextBoxSizeGetter,
 .treeEditorTreeNodeHeaderValueTextBoxSizeGetter {
-    display: none;
+    /* display: none; */
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform: translateX(-100%);
+
+    /* Performance optimizations */
+    contain: paint layout;
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .treeEditorTreeNodeHeaderNameTextBox.visible ~ .treeEditorTreeNodeHeaderNameAndValueSeparator {
@@ -145,4 +158,115 @@
 
 .treeEditorTreeNodeHeader {
     min-width: fit-content;
+}
+
+.treeEditorTreeNodeHeaderName,
+.treeEditorTreeNodeHeaderValue {
+    min-width: 10px;
+    height: 16px;
+}
+
+/* FIXME (Light Theme): This does not have enough contrast in light theme with the lighter Node background (maybe try using #FB0 instead of #FF0, or maybe try one of the colors of the MCBE formatting codes, *maybe* for dark theme too). */
+@keyframes flash-tree-editor-text-box-warning-outline-v1 {
+    0% {
+        outline: 2px solid transparent;
+    }
+    50% {
+        outline: 2px solid #ff0;
+    }
+    100% {
+        outline: 2px solid transparent;
+    }
+}
+
+.treeEditorTextBoxWarning {
+    animation: flash-tree-editor-text-box-warning-outline-v1 0.2s linear 2;
+}
+
+@keyframes flash-tree-editor-text-box-duplicate-property-name-outline-v1 {
+    0%,
+    50%,
+    100% {
+        outline: 2px solid transparent;
+    }
+    25% {
+        outline: 2px solid #f00;
+    }
+    75% {
+        outline: 2px solid #f0f;
+    }
+}
+
+.treeEditorTextBoxError_duplicatePropertyName {
+    animation: flash-tree-editor-text-box-duplicate-property-name-outline-v1 0.4s linear;
+}
+
+@keyframes flash-tree-editor-text-box-error-outline-v1 {
+    0% {
+        outline: 2px solid transparent;
+    }
+    50% {
+        outline: 2px solid #f00;
+    }
+    100% {
+        outline: 2px solid transparent;
+    }
+}
+
+@keyframes flash-tree-editor-text-box-error-outline-v2 {
+    0% {
+        outline: 0px solid #f00;
+    }
+    15% {
+        outline: 0px solid #f00;
+    }
+    35% {
+        outline: 2px solid #f00;
+    }
+    65% {
+        outline: 2px solid #f00;
+    }
+    85% {
+        outline: 0px solid #f00;
+    }
+    100% {
+        outline: 0px solid #f00;
+    }
+}
+
+.treeEditorTextBoxError {
+    /* animation: flash-tree-editor-text-box-error-outline-v1 0.8s linear infinite; */
+    /* animation: flash-tree-editor-text-box-error-outline-v1 0.4s linear infinite; */
+    animation: flash-tree-editor-text-box-error-outline-v1 0.2s linear 2;
+}
+
+@keyframes flash-tree-editor-text-box-critical-internal-error-outline-v1 {
+    0% {
+        outline: 2px solid transparent;
+    }
+    15% {
+        outline: 2px solid transparent;
+    }
+    25% {
+        outline: 2px solid #f00;
+    }
+    45% {
+        outline: 2px solid #ff0;
+    }
+    55% {
+        outline: 2px solid #ff0;
+    }
+    75% {
+        outline: 2px solid #f00;
+    }
+    85% {
+        outline: 2px solid transparent;
+    }
+    100% {
+        outline: 2px solid transparent;
+    }
+}
+
+.treeEditorTextBoxCriticalInternalError {
+    animation: flash-tree-editor-text-box-critical-internal-error-outline-v1 0.4s linear 8;
 }
