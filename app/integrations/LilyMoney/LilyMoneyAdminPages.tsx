@@ -4,7 +4,7 @@ import { formatLilyMoneyCents } from "./LilyMoneyAnalysis";
 import { resolveLilyMoneyName, type LilyMoneyNameDatabase } from "./LilyMoneyNames";
 import type { WorldAdminData, SavedCollection, SavedAuction, SavedOrder, SavedBounty, ShopOffer, JobDefinition, PlayerAdminData } from "./LilyMoneyAdminData";
 import { serverSettingRows, playerSettingRows, settingText, type SettingRow } from "./LilyMoneyAdminSettings";
-import { canEditJobs, canEditShop, knownEditVersion, MAX_CENTS, settingSpec, type EditHandler } from "./LilyMoneyEditTypes";
+import { canEditJobs, canEditShop, knownEditVersion, completeSaved, MAX_CENTS, settingSpec, type EditHandler } from "./LilyMoneyEditTypes";
 import LilyMoneyEditPanel, { settingField, type EditForm } from "./LilyMoneyEditPanel";
 import "./LilyMoneyAdminPages.css";
 
@@ -35,6 +35,8 @@ interface TableProps<T> {
     filters?: readonly { value: string; label: string }[];
     filterRow?: (row: T, filter: string) => boolean;
     minWidth?: number;
+    onEditRow?: ((row:T)=>void) | undefined;
+    editRowDisabled?: boolean | undefined;
 }
 const PAGE_SIZE = 30;
 const money = formatLilyMoneyCents;
@@ -111,6 +113,7 @@ function SearchableTable<T>(props: TableProps<T>): JSX.Element {
                         setQuery(""); setFilter("all"); setPage(0);
                     }}>Reset filters</button>
                 : null}
+                {props.onEditRow?<small class="lilymoney-admin-muted">Double-click a row to edit</small>:null}
                 <span class="lilymoney-admin-result-count">{number(rows.length)} result{rows.length === 1 ? "" : "s"}</span>
             </div>
             {visible.length ?
@@ -121,7 +124,11 @@ function SearchableTable<T>(props: TableProps<T>): JSX.Element {
                         </thead>
                         <tbody>
                             {visible.map(row => (
-                                <tr key={props.keyFor(row)}>
+                                <tr key={props.keyFor(row)} class={props.onEditRow&&!props.editRowDisabled?"lilymoney-editable-row":undefined}
+                                    tabIndex={props.onEditRow&&!props.editRowDisabled?0:undefined}
+                                    title={props.onEditRow&&!props.editRowDisabled?"Double-click or press Enter to edit":undefined}
+                                    onDblClick={e=>{if(!props.editRowDisabled&&!(e.target as HTMLElement).closest("button,input,select,a"))props.onEditRow?.(row);}}
+                                    onKeyDown={e=>{if(e.key==="Enter"&&e.target===e.currentTarget&&!props.editRowDisabled){e.preventDefault();props.onEditRow?.(row);}}}>
                                     {props.columns.map((column, i) => (
                                         <td key={i} class={column.tone ? `lilymoney-admin-price-${column.tone(row)}` : ""}
                                             style={{ textAlign: column.align ?? "left", ...(column.align === "right" ? { whiteSpace: "nowrap" } : {}) }}>
@@ -139,9 +146,9 @@ function SearchableTable<T>(props: TableProps<T>): JSX.Element {
             </div>}
             {pages > 1 ?
                 <div class="lilymoney-admin-pagination">
-                    <button type="button" class="lilymoney-mc-button lilymoney-admin-list-button" disabled={safePage === 0} onClick={() => setPage(Math.max(0, safePage - 1))}>Previous</button>
+                    <button type="button" class="lilymoney-mc-button lilymoney-admin-list-button" disabled={safePage === 0} onClick={() => void setPage(Math.max(0, safePage - 1))}>Previous</button>
                     <span>Page {number(safePage + 1)} of {number(pages)}</span>
-                    <button type="button" class="lilymoney-mc-button lilymoney-admin-list-button" disabled={safePage >= pages - 1} onClick={() => setPage(Math.min(pages - 1, safePage + 1))}>Next</button>
+                    <button type="button" class="lilymoney-mc-button lilymoney-admin-list-button" disabled={safePage >= pages - 1} onClick={() => void setPage(Math.min(pages - 1, safePage + 1))}>Next</button>
                 </div>
             : null}
         </div>
@@ -190,7 +197,7 @@ function scope(props: AdminProps): string {
     return props.selectedIdentityId === "all" ? "All Players" : resolveLilyMoneyName(props.names, props.selectedIdentityId);
 }
 function nameSearch(props: AdminProps, id: string, name: string): string {
-    return id + " " + name + " " + resolveLilyMoneyName(props.names, id, name);
+    return `${id  } ${  name  } ${  resolveLilyMoneyName(props.names, id, name)}`;
 }
 function isComplete<T>(source: SavedCollection<T>): boolean {
     return source.status === "saved" || source.status === "empty";
@@ -201,6 +208,8 @@ function sumMoney<T>(rows: readonly T[], get: (row: T) => number): string {
 }
 
 function AuctionsPage(props: AdminProps): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=!!props.onEdit&&knownEditVersion(props.admin)&&completeSaved(props.admin.auctions);
     const { auctions, auctionClock } = props.admin;
     const rows = useMemo(() => auctions.rows.filter(a => props.selectedIdentityId === "all" || a.sellerId === props.selectedIdentityId)
         .sort((a, b) => b.createdAt - a.createdAt), [auctions, props.selectedIdentityId]);
@@ -214,7 +223,8 @@ function AuctionsPage(props: AdminProps): JSX.Element {
             {label:"Active asking price total",value:isComplete(auctions) ? sumMoney(active, a => a.priceCents) : "Unavailable"},
         ]} />
         {auctionClock === null ? <Notice warning>Auction clock could not be read. Status shows the saved value, not inferred expiration.</Notice> : null}
-        <SearchableTable<SavedAuction> minWidth={900} rows={rows} keyFor={a => a.id} searchText={a => `${a.id} ${a.itemId} ${itemName(a.itemId,a.template)} ${nameSearch(props,a.sellerId,a.sellerName)}`}
+        {editor.panel}
+        <SearchableTable<SavedAuction> onEditRow={editable?a=>void editor.open(auctionRemovalForm(a)):undefined} editRowDisabled={props.editDisabled} minWidth={900} rows={rows} keyFor={a => a.id} searchText={a => `${a.id} ${a.itemId} ${itemName(a.itemId,a.template)} ${nameSearch(props,a.sellerId,a.sellerName)}`}
             placeholder="Search item, seller or listing ID" filterLabel="All statuses" filters={[{value:"active",label:"Active"},{value:"due",label:"Expiry due"},{value:"expired",label:"Expired"}]}
             filterRow={(a, f) => due(a.status,a.expiresAt,auctionClock) === f} empty="No readable saved auctions for this selection."
             columns={[
@@ -226,10 +236,12 @@ function AuctionsPage(props: AdminProps): JSX.Element {
                 {label:"Saved time remaining",cell:a => <div class="lilymoney-admin-cell">{remaining(a.status === "expired" ? a.collectUntil : a.expiresAt,auctionClock)}
                     <small>{a.status === "expired" ? "Collection window" : "Listing window"}</small></div>},
             ]} />
-        <Notice>Read-only snapshot. Expired listings, including retained special items, remain visible until the addon removes them.</Notice>
+        <Notice>{editable?"Double-click a listing to return it for in-game collection or permanently destroy it.":"Editing requires the active v3.5.0 addon and a complete saved auction database."}</Notice>
     </div>;
 }
 function OrdersPage(props: AdminProps): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=!!props.onEdit&&knownEditVersion(props.admin)&&completeSaved(props.admin.orders);
     const {orders,orderClock} = props.admin;
     const rows = useMemo(() => orders.rows.filter(o => props.selectedIdentityId === "all" || o.ownerId === props.selectedIdentityId)
         .sort((a,b) => b.createdAt-a.createdAt),[orders,props.selectedIdentityId]);
@@ -242,7 +254,8 @@ function OrdersPage(props: AdminProps): JSX.Element {
             {label:"Reserved funds",value:isComplete(orders)?sumMoney(rows,o=>o.escrowCents):"Unavailable"},
         ]} />
         {orderClock === null ? <Notice warning>Order clock unavailable. Saved statuses are shown without estimating expiry.</Notice> : null}
-        <SearchableTable<SavedOrder> minWidth={900} rows={rows} keyFor={o=>o.id} searchText={o=>`${o.id} ${o.itemId} ${nice(o.itemId)} ${nameSearch(props,o.ownerId,o.ownerName)}`}
+        {editor.panel}
+        <SearchableTable<SavedOrder> onEditRow={editable?o=>void editor.open(orderRemovalForm(o)):undefined} editRowDisabled={props.editDisabled} minWidth={900} rows={rows} keyFor={o=>o.id} searchText={o=>`${o.id} ${o.itemId} ${nice(o.itemId)} ${nameSearch(props,o.ownerId,o.ownerName)}`}
             placeholder="Search order, item or owner" filterLabel="All statuses"
             filters={["active","due","completed","cancelled","expired"].map(value=>({value,label:value==="due"?"Expiry due":nice(value)}))}
             filterRow={(o,f)=>due(o.status,o.expiresAt,orderClock)===f} empty="No readable saved orders for this selection."
@@ -258,10 +271,12 @@ function OrdersPage(props: AdminProps): JSX.Element {
                 {label:"Status",cell:o=><div class="lilymoney-admin-cell">{stateLabel(due(o.status,o.expiresAt,orderClock))}
                     {o.status==="active"?<small>{remaining(o.expiresAt,orderClock)}</small>:null}</div>},
             ]} />
-        <Notice>Read-only snapshot. Completed, cancelled or expired records can still hold delivered items awaiting collection or refundable escrow; they are not discarded here.</Notice>
+        <Notice>{editable?"Refunds preserve delivered items for collection. Destroying an order removes both reserved funds and any uncollected delivered items.":"Editing requires the active v3.5.0 addon and a complete saved order database."}</Notice>
     </div>;
 }
 function BountiesPage(props: AdminProps): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=!!props.onEdit&&knownEditVersion(props.admin)&&completeSaved(props.admin.bounties);
     const bounties=props.admin.bounties;
     const rows=useMemo(()=>bounties.rows.filter(b=>props.selectedIdentityId==="all"||b.targetId===props.selectedIdentityId||b.contributions.some(c=>c.identityId===props.selectedIdentityId))
         .sort((a,b)=>b.totalCents-a.totalCents),[bounties,props.selectedIdentityId]);
@@ -270,8 +285,9 @@ function BountiesPage(props: AdminProps): JSX.Element {
         <SourceStatus source={bounties} missing="No saved bounty records." />
         <Summary items={[{label:"Matching bounties",value:number(rows.length)},{label:"Total matching escrow",value:isComplete(bounties)?sumMoney(rows,b=>b.totalCents):"Unavailable"},
             ...(props.selectedIdentityId==="all"?[]:[{label:"Selected player's contributions",value:isComplete(bounties)?sumMoney(rows,b=>b.contributions.filter(c=>c.identityId===props.selectedIdentityId).reduce((s,c)=>s+c.amountCents,0)):"Unavailable"}])]} />
-        <SearchableTable<SavedBounty> minWidth={750} rows={rows} keyFor={b=>b.targetId} placeholder="Search target or contributor" empty="No readable saved bounties for this selection."
-            searchText={b=>nameSearch(props,b.targetId,b.targetName)+" "+b.contributions.map(c=>nameSearch(props,c.identityId,c.name)).join(" ")}
+        {editor.panel}
+        <SearchableTable<SavedBounty> onEditRow={editable?b=>void editor.open(bountyRemovalForm(b)):undefined} editRowDisabled={props.editDisabled} minWidth={750} rows={rows} keyFor={b=>b.targetId} placeholder="Search target or contributor" empty="No readable saved bounties for this selection."
+            searchText={b=>`${nameSearch(props,b.targetId,b.targetName)} ${b.contributions.map(c=>nameSearch(props,c.identityId,c.name)).join(" ")}`}
             columns={[
                 {label:"Target",cell:b=><Person identityId={b.targetId} savedName={b.targetName} names={props.names}/>},
                 {label:"Contributors",cell:b=><div class="lilymoney-admin-cell">
@@ -284,23 +300,46 @@ function BountiesPage(props: AdminProps): JSX.Element {
             ]}/>
     </div>;
 }
+const removalChoice=(refund:string)=>({type:"choice",choices:[refund,"Destroy permanently"]} as const);
+function auctionRemovalForm(a:SavedAuction):EditForm{
+    const refund="Return for collection";
+    return {title:`Remove listing #${a.id}`,detail:`${number(a.amount)} × ${itemName(a.itemId,a.template)} · ${clean(a.sellerName)} · ${money(a.priceCents)}`,
+        fields:[settingField("action","What should happen to the listed item?",refund,removalChoice(refund))],
+        build:v=>({kind:"auction",id:a.id,disposition:v.action===refund?"refund":"destroy"}),applyLabel:"Confirm removal",
+        confirmation:edit=>edit.kind==="auction"&&edit.disposition==="refund"?"Remove this listing from sale and return it through the seller's in-game Expired Items collection menu? The usual collection deadline and cap still apply.":"Permanently destroy this listed item? It cannot be recovered."};
+}
+function orderRemovalForm(o:SavedOrder):EditForm{
+    const refund="Refund reserved money";
+    const choices=o.escrowCents?removalChoice(refund):{type:"choice" as const,choices:["Destroy permanently"]};
+    return {title:`Remove order #${o.id}`,detail:`${nice(o.itemId)} · ${clean(o.ownerName)} · ${money(o.escrowCents)} reserved · ${number(o.delivered-o.collected)} delivered items awaiting collection`,
+        fields:[settingField("action","What should happen to the order?",o.escrowCents?refund:"Destroy permanently",choices)],
+        build:v=>({kind:"order",id:o.id,disposition:v.action===refund?"refund":"destroy"}),applyLabel:"Confirm removal",
+        confirmation:edit=>edit.kind==="order"&&edit.disposition==="refund"?`Refund ${money(o.escrowCents)} to ${clean(o.ownerName)}? Delivered items will remain available to collect.`:`Destroy this order, including ${money(o.escrowCents)} of reserved money and ${number(o.delivered-o.collected)} uncollected items? This cannot be undone.`};
+}
+function bountyRemovalForm(b:SavedBounty):EditForm{
+    const refund="Refund all contributors";
+    return {title:`Remove bounty on ${clean(b.targetName)}`,detail:`${money(b.totalCents)} reserved · ${number(b.contributions.length)} contributors`,
+        fields:[settingField("action","What should happen to the bounty?",refund,removalChoice(refund))],
+        build:v=>({kind:"bounty",id:b.targetId,disposition:v.action===refund?"refund":"destroy"}),applyLabel:"Confirm removal",
+        confirmation:edit=>edit.kind==="bounty"&&edit.disposition==="refund"?`Refund ${money(b.totalCents)} to the original contributors and remove this bounty?`:`Permanently destroy the ${money(b.totalCents)} reserved bounty? Contributors will not be refunded.`};
+}
 const priceSpec = {type:"money",min:0,max:MAX_CENTS} as const;
 const rewardSpec = {type:"money",min:1,max:MAX_CENTS} as const;
 const boolSpec = {type:"boolean"} as const;
 function useConfigEditor(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled">) {
     const [active,setActive]=useState<{form:EditForm; admin:WorldAdminData; serial:number}|null>(null);
-    const open=(form:EditForm)=>setActive(prev=>({form,admin:props.admin,serial:(prev?.serial??0)+1}));
-    const panel=active&&active.admin===props.admin&&props.onEdit?<LilyMoneyEditPanel key={active.serial} form={active.form} onEdit={props.onEdit} disabled={props.editDisabled===true} onClose={()=>setActive(null)}/>:null;
+    const open=(form:EditForm)=>void setActive(prev=>({form,admin:props.admin,serial:(prev?.serial??0)+1}));
+    const panel=active&&active.admin===props.admin&&props.onEdit?<LilyMoneyEditPanel key={active.serial} form={active.form} onEdit={props.onEdit} disabled={props.editDisabled===true} onClose={()=>void setActive(null)}/>:null;
     return {open,panel};
 }
 function shopForm(row: ShopOffer): EditForm {
-    return {title:"Edit "+itemName(row.itemId,row.template),detail:clean(row.category)||row.category,fields:[
+    return {title:`Edit ${itemName(row.itemId,row.template)}`,detail:clean(row.category)||row.category,fields:[
         settingField("buy","Buy price",row.buyCents,priceSpec),settingField("allowBuy","Allow buying",row.allowBuy,boolSpec),
         settingField("sell","Sell price",row.sellCents,priceSpec),settingField("allowSell","Allow selling",row.allowSell,boolSpec),
     ],build:v=>({kind:"shop",key:row.key,buy:Number(v.buy),sell:Number(v.sell),allowBuy:v.allowBuy===true,allowSell:v.allowSell===true})};
 }
 function jobForm(job: JobDefinition): EditForm {
-    return {title:"Edit "+clean(job.name),fields:[
+    return {title:`Edit ${clean(job.name)}`,fields:[
         {key:"name",label:"Job name",value:job.name},{key:"description",label:"Description",value:job.description,multiline:true},
         settingField("enabled","Enabled",job.enabled,boolSpec),settingField("allowPlacedBreak","Reward placed-block breaks",job.allowPlacedBreak,boolSpec),
     ],build:v=>({kind:"job",id:job.id,name:String(v.name),description:String(v.description),enabled:v.enabled===true,allowPlacedBreak:v.allowPlacedBreak===true})};
@@ -330,12 +369,12 @@ function ShopPage(props: AdminProps): JSX.Element {
     return <div class="lilymoney-admin-page">
         <Heading title="Server Shop" detail="Current saved shop catalog, with per-item buy and sell prices. This catalog is world-wide." />
         <SourceStatus source={saved} missing="No catalog is saved yet. The addon may use its bundled default catalog."/>
-        {saved.status==="missing"?<label class="lilymoney-admin-reference"><input type="checkbox" checked={preview} onChange={e=>setPreview(e.currentTarget.checked)}/> View v3.5.0 bundled catalog (reference)</label>:null}
+        {saved.status==="missing"?<label class="lilymoney-admin-reference"><input type="checkbox" checked={preview} onChange={e=>void setPreview(e.currentTarget.checked)}/> View v3.5.0 bundled catalog (reference)</label>:null}
         {reference?<Notice warning>Reference catalog only — these are the v3.5.0 bundled prices, not prices read from this world. The addon can filter unavailable item types at runtime.</Notice>:null}
         <Summary items={[{label:reference?"Reference offers":"Readable offers",value:number(shop.rows.length)},{label:"Categories",value:number(categories.length)},{label:"Sell-enabled offers",value:number(shop.rows.filter(r=>r.allowSell).length)}]}/>
         {editNotice(props,canEditShop(props.admin))}
         {editor.panel}
-        <SearchableTable<ShopOffer> minWidth={760} rows={shop.rows} keyFor={r=>r.key} placeholder="Search item or category" empty="No readable saved shop offers."
+        <SearchableTable<ShopOffer> onEditRow={editable?r=>void editor.open(shopForm(r)):undefined} editRowDisabled={props.editDisabled} minWidth={760} rows={shop.rows} keyFor={r=>r.key} placeholder="Search item or category" empty="No readable saved shop offers."
             searchText={r=>`${clean(r.category)} ${r.itemId} ${itemName(r.itemId,r.template)}`}
             filterLabel="All categories" filters={categories} filterRow={(r,f)=>r.category===f}
             columns={[
@@ -344,7 +383,6 @@ function ShopPage(props: AdminProps): JSX.Element {
                 {label:"Type",cell:r=>r.template?"Custom / exact item":"Standard item"},
                 {label:"Buy / item",align:"right",tone:r=>r.allowBuy?"loss":"neutral",cell:r=>r.allowBuy?<strong>{money(r.buyCents)}</strong>:<span class="lilymoney-admin-muted">Disabled · {money(r.buyCents)}</span>},
                 {label:"Sell / item",align:"right",tone:r=>r.allowSell?"gain":"neutral",cell:r=>r.allowSell?<strong>{money(r.sellCents)}</strong>:<span class="lilymoney-admin-muted">Disabled · {money(r.sellCents)}</span>},
-                ...(editable?[{label:"Edit",cell:(r:ShopOffer)=><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(shopForm(r))}>Edit</button>}]:[]),
             ]}/>
         <Notice>{reference?"These reference prices are not saved to the world.":"Prices are the configured values, not transaction averages. Apply changes to the world copy, then use BWE Save."}</Notice>
     </div>;
@@ -373,25 +411,26 @@ function JobConfigPage(props: AdminProps): JSX.Element {
             ...(props.selectedIdentityId==="all"?[]:[{label:`${scope(props)}'s assigned job`,value:selectedJob}])]} />
         {editNotice(props,canEditJobs(props.admin))}
         {editor.panel}
-        <SearchableTable<JobDefinition> rows={jobs.rows} keyFor={j=>j.id} placeholder="Search job definitions" empty="No readable saved jobs." searchText={j=>`${j.name} ${j.id} ${j.description}`}
+        <SearchableTable<JobDefinition> onEditRow={editable?j=>void editor.open(jobForm(j)):undefined} editRowDisabled={props.editDisabled} rows={jobs.rows} keyFor={j=>j.id} placeholder="Search job definitions" empty="No readable saved jobs." searchText={j=>`${j.name} ${j.id} ${j.description}`}
             columns={[
                 {label:"Job",cell:j=><div class="lilymoney-admin-cell"><strong>{clean(j.name)}</strong><small>{j.id}{player?.jobIds.includes(j.id)?" · Assigned":""}</small></div>},
                 {label:"Description",cell:j=>clean(j.description)||"—"},
                 {label:"Enabled",cell:j=>j.enabled?"Yes":"No"},
                 {label:"Reward placed-block breaks",cell:j=>j.allowPlacedBreak?"Allowed":"Disallowed"},
-                {label:"Reward rules",cell:j=><button class="lilymoney-mc-button" type="button" onClick={()=>setJobFilter(j.id)}>{number(j.rules.length)} · View rewards</button>},
-                ...(editable?[{label:"Edit",cell:(j:JobDefinition)=><div class="lilymoney-edit-actions"><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(jobForm(j))}>Edit job</button><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(ruleForm(j))}>Add reward</button></div>}]:[]),
+                {label:"Reward rules",cell:j=><div class="lilymoney-edit-actions">
+                    <button class="lilymoney-mc-button" type="button" onClick={()=>void setJobFilter(j.id)}>{number(j.rules.length)} · View rewards</button>
+                    {editable?<button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>void editor.open(ruleForm(j))}>Add reward</button>:null}
+                </div>},
             ]}/>
         <div class="lilymoney-admin-section-title"><h3>Configured reward rules</h3>
-            <select aria-label="Filter rules by job" class="lilymoney-select" value={effectiveJobFilter} onChange={e=>setJobFilter(e.currentTarget.value)}>
+            <select aria-label="Filter rules by job" class="lilymoney-select" value={effectiveJobFilter} onChange={e=>void setJobFilter(e.currentTarget.value)}>
                 <option value="all">All jobs</option>{jobs.rows.map(j=><option key={j.id} value={j.id}>{clean(j.name)}</option>)}
             </select>
         </div>
-        <SearchableTable<JobRule> key={effectiveJobFilter} rows={rules} keyFor={r=>JSON.stringify([r.jobId,r.action,r.itemId])} placeholder="Search reward item or mob" empty="No readable reward rules."
+        <SearchableTable<JobRule> onEditRow={editable?r=>{const job=jobs.rows.find(j=>j.id===r.jobId);if(job)editor.open(ruleForm(job,r));}:undefined} editRowDisabled={props.editDisabled} key={effectiveJobFilter} rows={rules} keyFor={r=>JSON.stringify([r.jobId,r.action,r.itemId])} placeholder="Search reward item or mob" empty="No readable reward rules."
             searchText={r=>`${r.jobName} ${r.jobId} ${r.itemId} ${nice(r.itemId)} ${r.action}`}
             filterLabel="All actions" filters={["Break","Place","Kill"].map(value=>({value,label:value}))} filterRow={(r,f)=>r.action===f}
-            columns={[{label:"Job",cell:r=>clean(r.jobName)},{label:"Action",cell:r=>r.action},{label:"Item / mob",cell:r=><Item itemId={r.itemId}/>},{label:"Reward / action",cell:r=>money(r.rewardCents)},
-                ...(editable?[{label:"Edit",cell:(r:JobRule)=><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>{const job=jobs.rows.find(j=>j.id===r.jobId);if(job)editor.open(ruleForm(job,r));}}>Edit</button>}]:[])]}/>
+            columns={[{label:"Job",cell:r=>clean(r.jobName)},{label:"Action",cell:r=>r.action},{label:"Item / mob",cell:r=><Item itemId={r.itemId}/>},{label:"Reward / action",cell:r=>money(r.rewardCents)}]}/>
     </div>;
 }
 function SettingsGroups(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"|"selectedIdentityId"> & { rows: SettingRow[] }): JSX.Element {
@@ -401,20 +440,29 @@ function SettingsGroups(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"|"
     const filtered=props.rows.filter(row=>`${row.group} ${row.label} ${row.key} ${settingText(row.value)} ${row.source}`.toLowerCase().includes(query.trim().toLowerCase()));
     const groups=[...new Set(filtered.map(r=>r.group))];
     return <div class="lilymoney-admin-settings">
-        <input aria-label="Search settings" type="search" class="lilymoney-input" placeholder="Search settings" value={query} onInput={e=>setQuery(e.currentTarget.value)}/>
+        <input aria-label="Search settings" type="search" class="lilymoney-input" placeholder="Search settings" value={query} onInput={e=>void setQuery(e.currentTarget.value)}/>
         {editor.panel}
+        {editable?<small class="lilymoney-admin-muted">Double-click a setting to edit it.</small>:null}
         {groups.length? <div class="lilymoney-admin-setting-grid">{groups.map(group=><section class="lilymoney-admin-panel" key={group}>
             <h3>{group}</h3>
-            <dl>{filtered.filter(r=>r.group===group).map((r,i)=><div key={r.key+":"+i}>
-                <dt>{r.label}<small>{r.source}</small></dt>
-                <dd class={`lilymoney-setting-value${r.value===true?" on":r.value===false?" off":""}`}><span class="lilymoney-setting-edit">
-                    {r.money&&typeof r.value==="number"?money(r.value):settingText(r.value)}
-                    {editable&&r.target&&r.value!==null&&settingSpec(r.target,r.key)?<button class="lilymoney-mc-button" type="button" disabled={props.editDisabled===true} onClick={()=>{
-                        const target=r.target!, spec=settingSpec(target,r.key)!;
-                        editor.open({title:"Edit "+r.label,fields:[settingField(r.key,r.label,r.value!,spec)],build:v=>({kind:"setting",target,identityId:props.selectedIdentityId,key:r.key,value:v[r.key]!})});
-                    }}>Edit</button>:null}
-                </span></dd>
-            </div>)}</dl>
+            <dl>{filtered.filter(r=>r.group===group).map((r,i)=>{
+                const spec=r.target?settingSpec(r.target,r.key):undefined;
+                const canEdit=editable&&r.value!==null&&(!!spec||r.key==="logging");
+                const open=()=>{
+                    if(!canEdit||props.editDisabled)return;
+                    if(r.key==="logging"){
+                        editor.open({title:"Persistent transaction logging",detail:"Changing this setting records a checkpoint and a logging boundary. Only clean, sealed history is supported.",fields:[settingField("enabled","Logging enabled",r.value!,boolSpec)],build:v=>({kind:"logging",enabled:v.enabled===true})});
+                    }else if(r.target&&spec){
+                        const target=r.target;
+                        editor.open({title:`Edit ${r.label}`,fields:[settingField(r.key,r.label,r.value!,spec)],build:v=>({kind:"setting",target,identityId:props.selectedIdentityId,key:r.key,value:v[r.key]!})});
+                    }
+                };
+                return <div key={`${r.key}:${i}`} class={canEdit&&!props.editDisabled?"lilymoney-editable-row":undefined} tabIndex={canEdit&&!props.editDisabled?0:undefined} title={canEdit?"Double-click or press Enter to edit":undefined}
+                    onDblClick={open} onKeyDown={e=>{if(e.key==="Enter"&&e.target===e.currentTarget){e.preventDefault();open();}}}>
+                    <dt>{r.label}<small>{r.source}</small></dt>
+                    <dd class={`lilymoney-setting-value${r.value===true?" on":r.value===false?" off":""}`}>{r.money&&typeof r.value==="number"?money(r.value):settingText(r.value)}</dd>
+                </div>;
+            })}</dl>
         </section>)}</div>:<div class="lilymoney-admin-empty">No settings match your search.</div>}
     </div>;
 }
@@ -423,17 +471,19 @@ function AutoSellSettings(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"
     const {admin,player}=props;
     if (!player.autoSell) return <Notice warning>{player.autoSellIssue??"Auto-sell preferences are unavailable."}</Notice>;
     const offers=new Map<string,number|null>();
-    for (const offer of admin.shop.rows) if (!offer.template&&offer.allowSell&&offer.sellCents>0) {
+    for (const offer of admin.shop.rows) {if (!offer.template&&offer.allowSell&&offer.sellCents>0) {
         const prev=offers.get(offer.itemId);
         if (!offers.has(offer.itemId)) offers.set(offer.itemId,offer.sellCents);
         else if (prev!==offer.sellCents) offers.set(offer.itemId,null);
-    }
+    }}
     const items=player.autoSell.items.map(id=>({id,price:offers.get(id)}));
     return <section class="lilymoney-admin-page">
         <div class="lilymoney-admin-section-title"><h3>Auto-sell preferences</h3><span>{player.autoSellStored?(player.autoSell.paused?"Paused":"Not paused"):"No saved preferences"}</span></div>
-        {props.onEdit&&knownEditVersion(admin)?<div><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open({title:"Edit auto-sell pause",fields:[settingField("paused","Paused",player.autoSell!.paused,boolSpec)],build:v=>({kind:"autoSellPause",identityId:player.identityId,paused:v.paused===true})})}>Edit pause</button></div>:null}
+        {props.onEdit&&knownEditVersion(admin)?<div class="lilymoney-admin-panel lilymoney-editable-row lilymoney-autosell-state" tabIndex={props.editDisabled?undefined:0} title="Double-click or press Enter to edit"
+            onDblClick={()=>{if(!props.editDisabled)editor.open({title:"Edit auto-sell pause",fields:[settingField("paused","Paused",player.autoSell!.paused,boolSpec)],build:v=>({kind:"autoSellPause",identityId:player.identityId,paused:v.paused===true})});}}
+            onKeyDown={e=>{if(e.key==="Enter"&&!props.editDisabled){e.preventDefault();editor.open({title:"Edit auto-sell pause",fields:[settingField("paused","Paused",player.autoSell!.paused,boolSpec)],build:v=>({kind:"autoSellPause",identityId:player.identityId,paused:v.paused===true})});}}}>Auto-sell: {player.autoSell.paused?"Paused":"Enabled"} <small>Double-click to change</small></div>:null}
         {editor.panel}
-        <SearchableTable rows={items} keyFor={r=>r.id} searchText={r=>r.id+" "+nice(r.id)} placeholder="Search auto-sell items" empty="No items configured for auto-sell."
+        <SearchableTable rows={items} keyFor={r=>r.id} searchText={r=>`${r.id} ${nice(r.id)}`} placeholder="Search auto-sell items" empty="No items configured for auto-sell."
             columns={[
                 {label:"Item",cell:r=><Item itemId={r.id}/>},
                 {label:"Current saved sell price",cell:r=>!isComplete(admin.shop)?"Catalog unavailable/incomplete":
@@ -444,15 +494,15 @@ function AutoSellSettings(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"
 }
 function SettingsPage(props: AdminProps): JSX.Element {
     const [mode,setMode]=useState<"server"|"player">(props.selectedIdentityId==="all"?"server":"player");
-    useEffect(()=>setMode(props.selectedIdentityId==="all"?"server":"player"),[props.selectedIdentityId]);
+    useEffect(()=>void setMode(props.selectedIdentityId==="all"?"server":"player"),[props.selectedIdentityId]);
     const player=props.admin.players.get(props.selectedIdentityId);
     const effective=props.selectedIdentityId==="all"?"server":mode;
     const version=props.admin.packVersion;
     return <div class="lilymoney-admin-page">
         <Heading title="Money Settings" detail="Saved server options and individual player preferences, including where each displayed value comes from." />
         <div class="lilymoney-admin-tabs">
-            <button type="button" class={`lilymoney-mc-button ${effective==="server"?" selected":""}`} onClick={()=>setMode("server")}>Server Settings</button>
-            <button type="button" class={`lilymoney-mc-button ${effective==="player"?" selected":""}`} disabled={props.selectedIdentityId==="all"} onClick={()=>setMode("player")}>Player Settings</button>
+            <button type="button" class={`lilymoney-mc-button ${effective==="server"?" selected":""}`} onClick={()=>void setMode("server")}>Server Settings</button>
+            <button type="button" class={`lilymoney-mc-button ${effective==="player"?" selected":""}`} disabled={props.selectedIdentityId==="all"} onClick={()=>void setMode("player")}>Player Settings</button>
         </div>
         <small class="lilymoney-admin-muted">{version?`Detected addon ${version.version} · ${version.source}`:"Addon version unavailable"}. Only confirmed v3.5.0 defaults are filled in; otherwise absent values remain unavailable.</small>
         {effective==="server"?
@@ -476,10 +526,13 @@ function SettingsPage(props: AdminProps): JSX.Element {
                 <Notice>Pending payment requests are session-only and are not saved to the world; accepted requests appear as ordinary PAY transactions.</Notice>
             </>}
         {editNotice(props,knownEditVersion(props.admin))}
-        <Notice>Logging controls remain read-only until logging transitions are supported. Settings changes apply to the world copy; use BWE Save to persist them.</Notice>
+        <Notice>Settings changes apply to the world copy; use BWE Save to persist them.</Notice>
     </div>;
 }
 
+/**
+ *
+ */
 export default function LilyMoneyAdminPage(props: AdminProps & {page: AdminPageId}): JSX.Element {
     switch(props.page){
         case "auctions":return <AuctionsPage {...props}/>;

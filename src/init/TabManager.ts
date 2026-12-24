@@ -1801,6 +1801,7 @@ namespace exports {
          * @param ignoreFailedTabSaves Allows the function to continue even when an error occurs while saving a sub-tab.
          * // FIXME: Fix this JSDoc.
          * @param unsafeMode Disables the protections that delete existing world files before saving, a side effect is that if a world is opened while this tab is open, data from before and after the save may be merged randomly.
+         * @param mode
          * @returns A promise that resolves when the tab has been saved.
          */
         // TODO: Maybe this shouldn't copy folders and files that are not necessary to copy, so that is there is a 60 GB development-related folder that isn't explicitly marked as never copy in WORLD_FOLDER_SUBPATHS_TO_NEVER_COPY, then it won't try to copy 60 GB of data.
@@ -2310,14 +2311,23 @@ namespace exports {
         } & MCEntryContentTypeToTabManagerSubTabCurrentStateOptionsOptionBase;
     }
 
+    /**
+     *
+     */
     export interface MCEntryContentTypeToTabManagerSubTabCurrentStateOptions
         extends MCEntryContentTypeToTabManagerSubTabCurrentStateOptionsBase, MCEntryContentTypeToTabManagerSubTabCurrentStateOptionsBase2 {}
 
+    /**
+     *
+     */
     export interface TabManagerSubTabCurrentState<ContentType extends MCEntryContentType = MCEntryContentType> {
         scrollTop: number;
         options: MCEntryContentTypeToTabManagerSubTabCurrentStateOptions[ContentType];
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectBase {
         /**
          * The model ID of the model that was last used to edit this data object, or undefined if the last thing to edit it was not a model.
@@ -2329,66 +2339,99 @@ namespace exports {
         lastSavedDataObjectForModel?: Map<string, WeakRef<object>> | undefined;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectNBTCompound extends GenericDataStorageObjectBase {
         data: NBT.Compound | NBT.NBT;
         dataType: "NBTCompound";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectNBT extends GenericDataStorageObjectBase {
         data: Awaited<ReturnTypeWithArgs<(typeof NBT)["parse"], [data: Buffer, nbtType?: NBT.NBTFormat | undefined]>>;
         dataType: "NBT";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectJSON extends GenericDataStorageObjectBase {
         data: Record<string | number, GenericDataStorageObjectJSON_JSONNodeValue>;
         dataType: "JSON";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectJSONC extends GenericDataStorageObjectBase {
         data: CommentJSONValue;
         dataType: "JSONC";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectASCII extends GenericDataStorageObjectBase {
         data: string;
         dataType: "ASCII";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectUTF8 extends GenericDataStorageObjectBase {
         data: string;
         dataType: "UTF-8";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectHex extends GenericDataStorageObjectBase {
         data: string;
         dataType: "hex";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectBinaryPlainText extends GenericDataStorageObjectBase {
         data: string;
         dataType: "binaryPlainText";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectInt extends GenericDataStorageObjectBase {
         data: bigint;
         dataType: "int";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectBinary extends GenericDataStorageObjectBase {
         data: Buffer;
         dataType: "binary";
         sourceType: EntryContentTypeFormatData;
     }
 
+    /**
+     *
+     */
     export interface GenericDataStorageObjectUnknown extends GenericDataStorageObjectBase {
         data: any;
         dataType: "unknown";
@@ -3905,6 +3948,9 @@ namespace exports {
          */
         fullMatch?: boolean | undefined;
     }
+    /**
+     *
+     */
     export interface TabManagerTab_LevelDBSearchQuery<AsyncMode extends boolean = false> {
         customDataFields?: Record<
             string,
@@ -4048,6 +4094,9 @@ namespace exports {
               )[]
             | undefined;
     }
+    /**
+     *
+     */
     export interface TabManagerTab_LevelDBSearchResult<
         OriginalObject extends NonNullable<TabManagerTab_LevelDBSearchQuery["searchTargets"]>[number] | undefined = undefined,
     > {

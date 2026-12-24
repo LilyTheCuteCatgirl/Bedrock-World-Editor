@@ -1,3 +1,6 @@
+/**
+ *
+ */
 export interface LilyMoneyRecord {
     id: number;
     timestamp: number;
@@ -11,6 +14,9 @@ export interface LilyMoneyRecord {
     lineNumber: number;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyRecordDecodeResult {
     records: LilyMoneyRecord[];
 
@@ -35,6 +41,9 @@ export interface LilyMoneyRecordDecodeResult {
 
 type UnknownRecord = Record<string, unknown>;
 
+/**
+ *
+ */
 export function lilyMoneyInteger(value: unknown): number | null {
     if (typeof value === "number" && Number.isSafeInteger(value)) {
         return value;
@@ -83,6 +92,9 @@ function pageIndexFromKey(key: string): number {
     return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 }
 
+/**
+ *
+ */
 export function decodeLilyMoneyRecords(
     namespace: UnknownRecord,
     context: {

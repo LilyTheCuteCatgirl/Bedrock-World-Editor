@@ -28,6 +28,9 @@ export interface LilyMoneyPropertySummary {
     size: number | null;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyStorageSummary {
     source: "sealed" | "active";
     sourceKey: string;
@@ -72,6 +75,9 @@ export interface LilyMoneyStorageSummary {
     pendingJobBatchStateRaw: string | null;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyDiscoveryResult {
     worldNamespaceFound: boolean;
 
@@ -370,6 +376,9 @@ function summarizeStorage(
     };
 }
 
+/**
+ *
+ */
 export async function detectLilyMoneyData(tab: TabManagerTab): Promise<boolean> {
     if (tab.type !== "world" && tab.type !== "leveldb") {
         return false;
@@ -424,6 +433,10 @@ export async function detectLilyMoneyData(tab: TabManagerTab): Promise<boolean> 
     return tab.cachedDBKeys.StructureTemplate.some((key: Buffer): boolean => key.toString().startsWith(LILYMONEY_STRUCTURE_PREFIX));
 }
 
+/**
+ *
+ * @param refreshKeys
+ */
 export async function scanLilyMoneyData(
     tab: TabManagerTab,
     onProgress?: (message: string) => void,
@@ -497,7 +510,7 @@ export async function scanLilyMoneyData(
     onProgress?.("Reading saved wallet balances and pack version...");
     let scoreboardWallets: SavedWallet[] | null = null;
     let scoreboardPlain: unknown = null;
-    const editSnapshot: EditSnapshot = { world: dynamicPropertiesData && worldNamespace ? createHash("sha256").update(dynamicPropertiesData).digest("hex") : null, scoreboard: null, players: new Map() };
+    const editSnapshot: EditSnapshot = { world: dynamicPropertiesData && worldNamespace ? createHash("sha256").update(dynamicPropertiesData).digest("hex") : null, scoreboard: null, players: new Map(), storages: new Map() };
     try {
         const scoreboardData = await tab.db.get("scoreboard");
         if (scoreboardData) {
@@ -628,6 +641,7 @@ export async function scanLilyMoneyData(
             }
 
             sealedStorages.push(summarizeStorage("sealed", keyText, storageEntity, activeShardIndex));
+            editSnapshot.storages!.set(keyText,createHash("sha256").update(data).digest("hex"));
         } catch (error) {
             errors.push(`Could not read ${keyText}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -673,6 +687,7 @@ export async function scanLilyMoneyData(
             }
 
             activeStorages.push(summarizeStorage("active", key.toString("hex"), plain, activeShardIndex));
+            editSnapshot.storages!.set(key.toString("hex"),createHash("sha256").update(data).digest("hex"));
         } catch (error) {
             errors.push(`Could not inspect ActorPrefix ${key.toString("hex")}: ${error instanceof Error ? error.message : String(error)}`);
         }

@@ -2,6 +2,9 @@ import type { LilyMoneyDiscoveryResult, LilyMoneyStorageSummary } from "./LilyMo
 
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 
+/**
+ *
+ */
 export interface LilyMoneyDatabase {
     records: LilyMoneyRecord[];
 
@@ -26,6 +29,9 @@ export interface LilyMoneyDatabase {
     warnings: string[];
 }
 
+/**
+ *
+ */
 export function assembleLilyMoneyDatabase(discovery: LilyMoneyDiscoveryResult): LilyMoneyDatabase {
     const errors: string[] = [];
     const warnings: string[] = [];

@@ -1,4 +1,5 @@
-/** Read-only projections of Lily's Money's saved administration data.
+/**
+ * Read-only projections of Lily's Money's saved administration data.
  * Storage rules are based on the 3.5.0 addon; never rewrite or normalize disk bytes.
  */
 import { scoreboardIdentity, type SavedPackVersion } from "./LilyMoneyCurrentState";
@@ -6,6 +7,9 @@ import { REFERENCE_SHOP, REFERENCE_JOBS } from "./LilyMoneyAdminDefaults";
 
 type RecordData = Record<string, unknown>;
 export type SettingValue = string | number | boolean;
+/**
+ *
+ */
 export interface SavedCollection<T> {
     rows: T[];
     status: "saved" | "empty" | "missing" | "partial" | "unavailable";
@@ -13,6 +17,9 @@ export interface SavedCollection<T> {
     issues: string[];
 }
 
+/**
+ *
+ */
 export interface SavedAuction {
     id: string;
     sellerId: string;
@@ -26,6 +33,9 @@ export interface SavedAuction {
     expiresAt: number;
     collectUntil: number;
 }
+/**
+ *
+ */
 export interface SavedOrder {
     id: string;
     ownerId: string;
@@ -41,11 +51,17 @@ export interface SavedOrder {
     expiresAt: number;
     revision: number;
 }
+/**
+ *
+ */
 export interface SavedContribution {
     identityId: string;
     name: string;
     amountCents: number;
 }
+/**
+ *
+ */
 export interface SavedBounty {
     targetId: string;
     targetName: string;
@@ -53,6 +69,9 @@ export interface SavedBounty {
     revision: number;
     contributions: SavedContribution[];
 }
+/**
+ *
+ */
 export interface ShopOffer {
     key: string;
     category: string;
@@ -63,6 +82,9 @@ export interface ShopOffer {
     allowBuy: boolean;
     allowSell: boolean;
 }
+/**
+ *
+ */
 export interface JobDefinition {
     id: string;
     name: string;
@@ -71,11 +93,17 @@ export interface JobDefinition {
     allowPlacedBreak: boolean;
     rules: { action: "Break" | "Place" | "Kill"; itemId: string; rewardCents: number }[];
 }
+/**
+ *
+ */
 export interface SettingsDocument {
     values: Record<string, unknown> | null;
     source: string;
     issue: string | null;
 }
+/**
+ *
+ */
 export interface PlayerAdminData {
     identityId: string;
     tags: string[] | null;
@@ -85,6 +113,9 @@ export interface PlayerAdminData {
     autoSellStored: boolean;
     jobIds: string[];
 }
+/**
+ *
+ */
 export interface WorldAdminData {
     auctions: SavedCollection<SavedAuction>;
     orders: SavedCollection<SavedOrder>;
@@ -123,7 +154,7 @@ function itemId(v: unknown): v is string {
 }
 function normalizeItem(v: unknown): string | null {
     if (!string(v)) return null;
-    const value = v.includes(":") ? v : "minecraft:" + v;
+    const value = v.includes(":") ? v : `minecraft:${  v}`;
     return itemId(value) ? value : null;
 }
 function jsonObject(raw: unknown): RecordData {
@@ -143,12 +174,16 @@ function unavailable<T>(source: string, reason: string): SavedCollection<T> {
 }
 
 interface DocumentResult { data: RecordData | null; source: string; missing: boolean }
-/** Match the addon's chunkedDocument reader, including explicit zero-part empty
+/**
+ * Match the addon's chunkedDocument reader, including explicit zero-part empty
  * databases and cleared obsolete chunks. A corrupt current snapshot is not replaced
- * with the (possibly stale) inline legacy document. */
+ * with the (possibly stale) inline legacy document.
+ *
+ * @param legacyVersions
+ */
 export function readChunkedDocument(namespace: RecordData, base: string, version: number, legacyVersions: readonly number[] = []): DocumentResult {
-    const metaKey = base + ":meta";
-    const prefix = base + ":part_";
+    const metaKey = `${base  }:meta`;
+    const prefix = `${base  }:part_`;
     const meta = namespace[metaKey];
     let count = 0;
     if (meta !== undefined && meta !== "") {
@@ -159,20 +194,20 @@ export function readChunkedDocument(namespace: RecordData, base: string, version
     const parts: string[] = [];
     for (let i = 0; i < count; i++) {
         const part = namespace[prefix + i];
-        if (typeof part !== "string" || !part.length) throw new Error("Missing chunk " + i + ".");
+        if (typeof part !== "string" || !part.length) throw new Error(`Missing chunk ${  i  }.`);
         parts.push(part);
     }
     for (const [key, value] of Object.entries(namespace)) {
         if (!key.startsWith(prefix)) continue;
         const index = Number(key.slice(prefix.length));
         if (int(index, 0, count - 1) && key === prefix + index) continue;
-        if (value !== undefined && value !== "") throw new Error("Unexpected non-empty chunk " + key + ".");
+        if (value !== undefined && value !== "") throw new Error(`Unexpected non-empty chunk ${  key  }.`);
     }
-    if (!count && meta !== undefined && meta !== "") return { data: null, source: metaKey + " (explicitly empty)", missing: false };
+    if (!count && meta !== undefined && meta !== "") return { data: null, source: `${metaKey  } (explicitly empty)`, missing: false };
     const legacy = namespace[base];
     const raw = count ? parts.join("") : legacy;
     if (!count && (meta === "" || legacy === "") && !legacy) throw new Error("Incomplete cleared database.");
-    const source = count ? base + " (" + count + " chunks)" : base + " (inline)";
+    const source = count ? `${base  } (${  count  } chunks)` : `${base  } (inline)`;
     if (raw === undefined) return { data: null, source: base, missing: true };
     const data = jsonObject(raw);
     if (data.v !== undefined && data.v !== version && (count !== 0 || !legacyVersions.some(v => v === data.v))) throw new Error("Unsupported saved document version.");
@@ -196,7 +231,7 @@ function readAuctions(ns: RecordData | null): SavedCollection<SavedAuction> {
             if (!object(a) || auctionId === null || ids.has(auctionId) || !id(a.sellerIdentityId) || !string(a.sellerName) || !template ||
                 item === null || !int(a.amount, 1, 255) || !int(a.price, 1, MONEY_MAX) ||
                 (a.status !== "active" && a.status !== "expired") || !int(a.createdAt) || !int(a.expiresAt, a.createdAt) || !int(a.collectUntil, a.expiresAt)) {
-                issues.push("Unreadable or duplicate auction at row " + (index + 1) + ".");
+                issues.push(`Unreadable or duplicate auction at row ${  index + 1  }.`);
                 continue;
             }
             ids.add(auctionId);
@@ -211,16 +246,16 @@ function readAuctions(ns: RecordData | null): SavedCollection<SavedAuction> {
 }
 
 function readIndividual<T>(ns: RecordData | null, kind: "order" | "bounty", parse: (data: RecordData, keyId: string) => T): SavedCollection<T> {
-    const prefix = "lilymoney:" + kind + "_v1:";
+    const prefix = `lilymoney:${  kind  }_v1:`;
     if (!ns) return unavailable(prefix, "World dynamic properties are unavailable.");
     const rows: T[] = [];
     const issues: string[] = [];
     for (const [key, raw] of Object.entries(ns)) {
-        if (!key.startsWith("lilymoney:" + kind + "_v") || !/^lilymoney:(order|bounty)_v\d+:/.test(key)) continue;
+        if (!key.startsWith(`lilymoney:${  kind  }_v`) || !/^lilymoney:(order|bounty)_v\d+:/.test(key)) continue;
         try {
             if (!key.startsWith(prefix)) throw new Error("Unsupported saved format.");
             rows.push(parse(jsonObject(raw), key.slice(prefix.length)));
-        } catch (error) { issues.push(key + ": " + message(error)); }
+        } catch (error) { issues.push(`${key  }: ${  message(error)}`); }
     }
     return collection(prefix, rows, issues);
 }
@@ -266,17 +301,17 @@ function readShop(ns: RecordData | null): SavedCollection<ShopOffer> {
         const rows: ShopOffer[] = [];
         const issues: string[] = [];
         for (const [ci, c] of doc.data.categories.entries()) {
-            if (!object(c) || !string(c.name) || !Array.isArray(c.items)) { issues.push("Invalid shop category " + (ci + 1) + "."); continue; }
+            if (!object(c) || !string(c.name) || !Array.isArray(c.items)) { issues.push(`Invalid shop category ${  ci + 1  }.`); continue; }
             for (const [ii, offer] of c.items.entries()) {
                 const template = object(offer) && object(offer.template) ? offer.template : null;
                 const item = object(offer) ? normalizeItem(template?.typeId ?? template?.id ?? offer.id) : null;
                 if (!object(offer) || (offer.template !== undefined && !template) || !item ||
                     !int(offer.buy, 0, MONEY_MAX) || !int(offer.sell, 0, MONEY_MAX) ||
                     typeof offer.allowBuy !== "boolean" || typeof offer.allowSell !== "boolean") {
-                    issues.push("Invalid shop offer at category " + (ci + 1) + ", item " + (ii + 1) + ".");
+                    issues.push(`Invalid shop offer at category ${  ci + 1  }, item ${  ii + 1  }.`);
                     continue;
                 }
-                rows.push({ key: ci + ":" + ii, category: c.name, itemId: item, template, buyCents: offer.buy, sellCents: offer.sell,
+                rows.push({ key: `${ci  }:${  ii}`, category: c.name, itemId: item, template, buyCents: offer.buy, sellCents: offer.sell,
                     allowBuy: offer.allowBuy, allowSell: offer.allowSell });
             }
         }
@@ -297,21 +332,21 @@ function readJobs(ns: RecordData | null): SavedCollection<JobDefinition> {
         const rows: JobDefinition[] = [];
         const issues: string[] = [];
         const counts = new Map<string, number>();
-        for (const j of data.jobs) if (object(j) && string(j.id)) {
+        for (const j of data.jobs) {if (object(j) && string(j.id)) {
             const key = j.id.trim().toLowerCase();
             counts.set(key, (counts.get(key) ?? 0) + 1);
-        }
+        }}
         for (const [i, j] of data.jobs.entries()) {
             if (!object(j) || !string(j.id) || !string(j.name) || counts.get(j.id.trim().toLowerCase()) !== 1 || !object(j.rules)) {
-                issues.push("Invalid or duplicate job at row " + (i + 1) + "."); continue;
+                issues.push(`Invalid or duplicate job at row ${  i + 1  }.`); continue;
             }
             const rules: JobDefinition["rules"] = [];
             for (const [key, action] of [["break", "Break"], ["place", "Place"], ["kill", "Kill"]] as const) {
                 const rule = j.rules[key];
                 if (rule === undefined) continue;
-                if (!object(rule)) { issues.push(j.id + ": invalid " + key + " rules."); continue; }
+                if (!object(rule)) { issues.push(`${j.id  }: invalid ${  key  } rules.`); continue; }
                 for (const [itemId, reward] of Object.entries(rule)) {
-                    if (!string(itemId) || !int(reward, 1, MONEY_MAX)) { issues.push(j.id + ": invalid reward for " + itemId + "."); continue; }
+                    if (!string(itemId) || !int(reward, 1, MONEY_MAX)) { issues.push(`${j.id  }: invalid reward for ${  itemId  }.`); continue; }
                     rules.push({ action, itemId, rewardCents: reward });
                 }
             }
@@ -336,6 +371,9 @@ function clock(ns: RecordData | null, key: string): number | null {
 // Decode reference data through the same validators, but keep it separate from disk data.
 const referenceShop = readShop({"lilymoney:shop_v2": JSON.stringify(REFERENCE_SHOP)});
 const referenceJobs = readJobs({"lilymoney:jobs_v2": JSON.stringify(REFERENCE_JOBS)});
+/**
+ *
+ */
 export function readWorldAdminData(ns: RecordData | null, packVersion: SavedPackVersion | null): WorldAdminData {
     const start = ns?.["lilymoney:start_money_cents"];
     const startNumber = typeof start === "string" && /^\d+$/.test(start) ? Number(start) : start;
@@ -348,8 +386,10 @@ export function readWorldAdminData(ns: RecordData | null, packVersion: SavedPack
         packVersion, players: new Map(), playerScanIssues: [], playerRecordsScanned: 0 };
 }
 
-/** Join ScoreboardId -> PlayerId -> player NBT UniqueID; never assume a UUID or name
- * in a LevelDB key equals the addon's scoreboard identity. Ambiguous IDs are excluded. */
+/**
+ * Join ScoreboardId -> PlayerId -> player NBT UniqueID; never assume a UUID or name
+ * in a LevelDB key equals the addon's scoreboard identity. Ambiguous IDs are excluded.
+ */
 export function readPlayerIdentityIndex(scoreboard: unknown): Map<string, string> {
     const result = new Map<string, string>();
     if (!object(scoreboard) || !Array.isArray(scoreboard.Entries)) return result;
@@ -368,13 +408,16 @@ export function readPlayerIdentityIndex(scoreboard: unknown): Map<string, string
     for (const { uniqueId, scoreboardId } of candidates) if (byUnique.get(uniqueId) === 1 && byScore.get(scoreboardId) === 1) result.set(uniqueId, scoreboardId);
     return result;
 }
+/**
+ *
+ */
 export function readPlayerAdminData(nbt: unknown, identities: ReadonlyMap<string, string>, packUuid: string): PlayerAdminData | null {
     if (!object(nbt)) return null;
     const uniqueId = scoreboardIdentity(nbt.UniqueID);
     if (uniqueId === null) return null;
     const identityId = identities.get(uniqueId);
     if (!identityId) return null;
-    const tags = nbt.Tags === undefined ? [] : Array.isArray(nbt.Tags) && nbt.Tags.every(t => typeof t === "string") ? nbt.Tags as string[] : null;
+    const tags = nbt.Tags === undefined ? [] : Array.isArray(nbt.Tags) && nbt.Tags.every(t => typeof t === "string") ? nbt.Tags : null;
     let ns: RecordData | null = {};
     if (nbt.DynamicProperties !== undefined) {
         if (!object(nbt.DynamicProperties)) ns = null;

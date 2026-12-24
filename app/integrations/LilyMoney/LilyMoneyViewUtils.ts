@@ -1,9 +1,15 @@
+/**
+ *
+ */
 export interface BalancePoint {
     recordId: number;
     timestamp: number;
     balanceCents: number;
 }
 
+/**
+ *
+ */
 export interface JobActivityRow {
     key: string;
     recordId: number | null;

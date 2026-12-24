@@ -12,6 +12,9 @@ import { setMobileLeftSidebarVisibility } from "./LeftSidebar";
 import { worldFolderLocationsCache } from "../app";
 import { setMobileSettingsLeftSidebarVisibility } from "../pages/settings";
 
+/**
+ *
+ */
 export default function TabBar(): JSX.Element {
     const tabContainerRef: RefObject<HTMLUListElement> = useRef(null);
     const popupRef: RefObject<HTMLDivElement> = useRef(null);

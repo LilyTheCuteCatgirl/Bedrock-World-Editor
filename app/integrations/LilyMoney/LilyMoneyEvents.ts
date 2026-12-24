@@ -27,6 +27,9 @@ export type LilyMoneyKnownEventType =
     | "LOGGING_ENABLED"
     | "LOGGING_DISABLED";
 
+/**
+ *
+ */
 export interface LilyMoneyPerson {
     identityId: string;
     rawName: string;
@@ -34,6 +37,9 @@ export interface LilyMoneyPerson {
     role: string;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyEventEffect {
     identityId: string;
     rawName: string;
@@ -46,18 +52,27 @@ export interface LilyMoneyEventEffect {
     assignment: boolean;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyFullCheckpointRow {
     identityId: string;
     displayName: string;
     balanceCents: number | null;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyJobBatchMetadata {
     startedAt: number;
     endedAt: number;
     batchId: string;
 }
 
+/**
+ *
+ */
 export interface ParsedLilyMoneyEvent {
     record: LilyMoneyRecord;
 
@@ -180,10 +195,16 @@ function makeEffect(person: LilyMoneyPerson, deltaCents: number | null, balanceA
     };
 }
 
+/**
+ *
+ */
 export function isKnownLilyMoneyEventType(type: string): type is LilyMoneyKnownEventType {
     return KNOWN_TYPES.has(type as LilyMoneyKnownEventType);
 }
 
+/**
+ *
+ */
 export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNameDatabase): ParsedLilyMoneyEvent {
     const errors: string[] = [];
 

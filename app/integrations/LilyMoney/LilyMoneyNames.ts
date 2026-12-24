@@ -1,8 +1,14 @@
+/**
+ *
+ */
 export interface LilyMoneyNameEntry {
     identityId: string;
     name: string;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyNameDatabase {
     entries: LilyMoneyNameEntry[];
     byIdentity: Record<string, string>;
@@ -73,6 +79,9 @@ function parseChunk(value: unknown, key: string, errors: string[]): UnknownRecor
     }
 }
 
+/**
+ *
+ */
 export function emptyLilyMoneyNameDatabase(): LilyMoneyNameDatabase {
     return {
         entries: [],
@@ -87,6 +96,9 @@ export function emptyLilyMoneyNameDatabase(): LilyMoneyNameDatabase {
     };
 }
 
+/**
+ *
+ */
 export function readLilyMoneyNameDatabase(namespace: UnknownRecord): LilyMoneyNameDatabase {
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -173,6 +185,9 @@ export function readLilyMoneyNameDatabase(namespace: UnknownRecord): LilyMoneyNa
     };
 }
 
+/**
+ *
+ */
 export function resolveLilyMoneyName(names: LilyMoneyNameDatabase, identityId: string, fallbackName?: string): string {
     return names.byIdentity[identityId] ?? fallbackName ?? (identityId ? `Identity ${identityId}` : "Unknown");
 }

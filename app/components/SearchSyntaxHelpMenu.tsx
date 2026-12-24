@@ -1,6 +1,9 @@
 import type { JSX, RefObject } from "preact";
 import { render, useRef } from "preact/compat";
 
+/**
+ *
+ */
 export interface SearchSyntaxHelpInfoCategory {
     /**
      * The category ID.
@@ -22,6 +25,9 @@ export interface SearchSyntaxHelpInfoCategory {
     label?: string;
 }
 
+/**
+ *
+ */
 export interface SearchSyntaxHelpInfo {
     /**
      * The main header text.

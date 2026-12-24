@@ -5,6 +5,9 @@ export const awaitDefaultWorldIconDataURI: Promise<void> = fetch("resource://ima
         void (defaultWorldIconDataURI = `data:image/png;base64,${Buffer.from(await (await response.blob()).arrayBuffer()).toString("base64")}`)
 );
 
+/**
+ *
+ */
 export function preloadImage(url: string): void {
     new Image().src = url;
 }

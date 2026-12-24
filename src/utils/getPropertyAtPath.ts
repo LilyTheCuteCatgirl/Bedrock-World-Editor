@@ -3,6 +3,9 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-type-assertion */
 /* eslint-disable @typescript-eslint/no-unsafe-return */
 // export function getPropertyAtPath<T extends { [key: string]: any }, P extends [PropertyPaths<T>[0]?, PropertyPaths<T>[1]?, PropertyPaths<T>[2]?], PK extends P[1]>(obj: T, path: P): P extends PropertyPaths<T> ? GetPropertyValueAtPath<T, P> : undefined
+/**
+ *
+ */
 export function getPropertyAtPath<T extends object, P extends [LooseAutocompleteB<string | number, "" | 0>?, ...LooseAutocompleteB<string | number, "" | 0>[]]>(
     obj: T,
     path: P

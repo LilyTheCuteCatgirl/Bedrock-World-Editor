@@ -26,6 +26,9 @@ export interface SubTabBarProps {
     tab: TabManagerTab;
 }
 
+/**
+ *
+ */
 export default function SubTabBar(props: SubTabBarProps): JSX.Element {
     const tab = props.tab;
     const tabContainerRef: RefObject<HTMLUListElement> = useRef(null);

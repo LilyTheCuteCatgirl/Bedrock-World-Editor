@@ -1,6 +1,9 @@
 import type { SettingTarget } from "./LilyMoneyEditTypes";
 import type { PlayerAdminData, SettingsDocument, SettingValue, WorldAdminData } from "./LilyMoneyAdminData";
 
+/**
+ *
+ */
 export interface SettingRow {
     key: string;
     label: string;
@@ -53,6 +56,9 @@ const DISPLAY_FIELDS: readonly Group[] = [
     ["Payment Requests", [["payRequests", "Allow incoming payment requests", true]]],
 ];
 
+/**
+ *
+ */
 export function settingText(value: SettingValue | null): string {
     return value === null ? "Unavailable" : typeof value === "boolean" ? value ? "On" : "Off" : typeof value === "number" ? value.toLocaleString() : value;
 }
@@ -87,6 +93,9 @@ function extras(groups: readonly Group[], doc: SettingsDocument, source: string)
         key, label: key, group: "Other saved settings", value: scalar(value) ? value : null, source: scalar(value) ? source : "Unsupported stored value",
     }));
 }
+/**
+ *
+ */
 export function serverSettingRows(admin: WorldAdminData, loggingEnabled: boolean | null): SettingRow[] {
     return [
         { target:"server", key: "startingMoney", label: "Starting money", group: "General Economy", value: admin.startingMoneyCents, source: admin.startingMoneyIssue ?? "Saved value or addon default (zero)", money: true },
@@ -105,11 +114,14 @@ function tagged(field: Field, group: string, admin: WorldAdminData, player: Play
     if (player.tags.includes(off)) return row(field, group, false, "Saved player tag");
     return playerFallback(field, group, admin);
 }
+/**
+ *
+ */
 export function playerSettingRows(admin: WorldAdminData, player: PlayerAdminData): SettingRow[] {
     const tagGroup = "HUD & Appearance";
     const position: Field = ["position", "HUD position", "Bottom right"];
     const positions = ["Top right", "Top left", "Bottom right", "Bottom left"];
-    const positionOverrides = positions.filter(p => player.tags?.includes("lilymoney:hud_" + p.toLowerCase().replace(" ", "_")));
+    const positionOverrides = positions.filter(p => player.tags?.includes(`lilymoney:hud_${  p.toLowerCase().replace(" ", "_")}`));
     const rows: SettingRow[] = [
         tagged(["hud", "Money HUD", true], tagGroup, admin, player, "lilymoney:hud_on", "lilymoney:hud_off"),
         tagged(["actionbar", "Money actionbar", false], tagGroup, admin, player, "lilymoney:actionbar_on", "lilymoney:actionbar_off"),
@@ -123,13 +135,13 @@ export function playerSettingRows(admin: WorldAdminData, player: PlayerAdminData
     const smart=resolve(["smart","Smart money display",false],"Number Formatting",player.displayOptions,knownDefaults(admin),"Saved player override");
     const mode = smart.value === true ? "Smart" : smart.value === false && compact.value === true ? "Compact" : smart.value === false && compact.value === false ? "Full" : null;
     rows.push({key:"mode",label:"Money display format",group:"Number Formatting",value:mode,source:mode === null ? "Unavailable" : "Saved tags and display options"});
-    for (const [group, list] of DISPLAY_FIELDS) for (const field of list) {
+    for (const [group, list] of DISPLAY_FIELDS) {for (const field of list) {
         if(field[0]==="smart") continue;
         const doc = player.displayOptions;
         if (doc.values === null) rows.push(row(field, group, null, doc.issue ?? "Unreadable player options"));
         else if (ownValue(doc, field[0]) !== undefined) rows.push(resolve(field, group, doc, knownDefaults(admin), "Saved player override"));
         else if (inheritedKeys.has(field[0])) rows.push(playerFallback(field, group, admin));
         else rows.push(resolve(field, group, doc, knownDefaults(admin)));
-    }
+    }}
     return [...rows.map(r=>({...r,target:"player" as const})),...extras(DISPLAY_FIELDS, player.displayOptions,"Saved player override")];
 }

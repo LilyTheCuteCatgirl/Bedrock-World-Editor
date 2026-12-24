@@ -1,4 +1,5 @@
-/** Reference data from Lily's Money v3.5.0, addon commit 8c9a52e16540d9248d66b9ccef0087c2a6a536c0.
+/**
+ * Reference data from Lily's Money v3.5.0, addon commit 8c9a52e16540d9248d66b9ccef0087c2a6a536c0.
  * Used only when no saved shop/job document exists; never used to overwrite a world.
  */
 export const REFERENCE_SHOP: unknown = {

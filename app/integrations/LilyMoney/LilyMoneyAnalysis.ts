@@ -8,6 +8,9 @@ import { resolveLilyMoneyName, type LilyMoneyNameDatabase } from "./LilyMoneyNam
 
 import { parseLilyMoneyPendingJobState, type LilyMoneyPendingState } from "./LilyMoneyPending";
 
+/**
+ *
+ */
 export interface LilyMoneyBalanceAnomaly {
     recordId: number;
     timestamp: number;
@@ -26,6 +29,9 @@ export interface LilyMoneyBalanceAnomaly {
     actualBalanceCents: number;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyPlayerAnalysis {
     identityId: string;
     displayName: string;
@@ -62,6 +68,9 @@ export interface LilyMoneyPlayerAnalysis {
     pendingRewardGroups: number;
 }
 
+/**
+ *
+ */
 export interface LilyMoneySession {
     identityId: string;
     playerName: string;
@@ -80,6 +89,9 @@ export interface LilyMoneySession {
     status: "clean" | "open" | "interrupted";
 }
 
+/**
+ *
+ */
 export interface LilyMoneyAnalysis {
     events: ParsedLilyMoneyEvent[];
 
@@ -162,6 +174,9 @@ function getExpectedActivePendingRaw(discovery: LilyMoneyDiscoveryResult): strin
     return candidate.pendingJobBatchStateRaw;
 }
 
+/**
+ *
+ */
 export function analyzeLilyMoneyDatabase(
     database: LilyMoneyDatabase,
 
@@ -688,6 +703,9 @@ export function analyzeLilyMoneyDatabase(
     };
 }
 
+/**
+ *
+ */
 export function formatLilyMoneyCents(cents: number | null): string {
     if (cents === null) {
         return "—";

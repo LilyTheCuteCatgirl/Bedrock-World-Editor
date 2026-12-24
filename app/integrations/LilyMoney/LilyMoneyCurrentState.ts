@@ -1,16 +1,25 @@
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
+/**
+ *
+ */
 export interface SavedWallet {
     identityId: string;
     balanceCents: number;
 }
 
+/**
+ *
+ */
 export interface SavedPackVersion {
     version: string;
     source: "manifest" | "world pack list" | "local manifest";
 }
 
+/**
+ *
+ */
 export interface ReservedFunds {
     ordersCents: number | null;
     bountiesCents: number | null;
@@ -40,9 +49,11 @@ export function scoreboardIdentity(value: unknown): string | null {
     return null;
 }
 
-/** Uses only actual player entries (IdentityType 1), not fake-player or entity scores.
+/**
+ * Uses only actual player entries (IdentityType 1), not fake-player or entity scores.
  * Both objectives must be present. A missing component for an existing wallet
- * is zero, exactly as LilyMoney computes balances in-game. */
+ * is zero, exactly as LilyMoney computes balances in-game.
+ */
 export function readSavedWallets(scoreboard: unknown): SavedWallet[] | null {
     if (!object(scoreboard) || !Array.isArray(scoreboard.Objectives) || !Array.isArray(scoreboard.Entries)) return null;
     const entries = new Map<string, number>();
@@ -82,9 +93,11 @@ export function readSavedWallets(scoreboard: unknown): SavedWallet[] | null {
     }));
 }
 
-/** Sum active and recoverable reserved funds, including expired orders that
+/**
+ * Sum active and recoverable reserved funds, including expired orders that
  * have not yet been refunded. Malformed or future-version data is unknown,
- * never silently treated as a zero balance. */
+ * never silently treated as a zero balance.
+ */
 export function readReservedFunds(namespace: ObjectData | null): ReservedFunds {
     if (namespace === null) return { ordersCents: null, bountiesCents: null };
     function sum(kind: "order" | "bounty"): number | null {
@@ -146,9 +159,11 @@ async function readJson(file: string): Promise<unknown> {
     }
 }
 
-/** Prefer a manifest confirmed by the world's enabled pack list. The pack may
+/**
+ * Prefer a manifest confirmed by the world's enabled pack list. The pack may
  * be globally installed (not copied into the world), so the active pack list
- * is a reliable fallback; a local-only manifest is explicitly labeled. */
+ * is a reliable fallback; a local-only manifest is explicitly labeled.
+ */
 export async function detectSavedPackVersion(worldPath: string, packUuid: string): Promise<SavedPackVersion | null> {
     const list = await readJson(path.join(worldPath, "world_behavior_packs.json"));
     const active = Array.isArray(list) ? list.find((entry): boolean => object(entry) && String(entry.pack_id).toLowerCase() === packUuid) : null;

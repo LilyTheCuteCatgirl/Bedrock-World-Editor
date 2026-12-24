@@ -242,3 +242,22 @@
 .lilymoney-edit-fields textarea { min-height: 60px; resize: vertical; }
 .lilymoney-edit-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .lilymoney-setting-edit { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+
+.lilymoney-editable-row { cursor: pointer; }
+.lilymoney-editable-row:hover, .lilymoney-editable-row:focus-visible { outline: 2px solid var(--table-outline-color); outline-offset: -2px; filter: brightness(1.12); }
+.lilymoney-edit-dialog {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: min(660px, calc(100vw - 48px));
+    height: fit-content;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    color: var(--text-color);
+    background: var(--alternating-bg-color-1);
+    box-sizing: border-box;
+    padding: 18px;
+}
+.lilymoney-edit-dialog:not([open]) { display: none; }
+.lilymoney-edit-dialog::backdrop { background: rgba(0,0,0,.62); }
+.lilymoney-autosell-state { padding: 10px 12px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }

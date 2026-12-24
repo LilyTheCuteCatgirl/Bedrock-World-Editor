@@ -253,6 +253,9 @@ function LinkButtons(props: { links: ExternalLink[] }): JSX.Element {
     );
 }
 
+/**
+ *
+ */
 export default function LilyMoneyAddonInfo(props: { packVersion: SavedPackVersion | null }): JSX.Element {
     return (
         <div style={{ display: "grid", gap: "16px" }}>

@@ -7,7 +7,8 @@ import type { LilyMoneyDiscoveryResult, LilyMoneyPropertySummary, LilyMoneyStora
 import type { LilyMoneyEventEffect, LilyMoneyKnownEventType, ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 import LilyMoneyAddonInfo from "./LilyMoneyAddonInfo";
-import type { EditHandler } from "./LilyMoneyEditTypes";
+import { knownEditVersion, MAX_CENTS, MIN_CENTS, type EditHandler } from "./LilyMoneyEditTypes";
+import LilyMoneyEditPanel, { settingField } from "./LilyMoneyEditPanel";
 import LilyMoneyAdminPage, { type AdminPageId } from "./LilyMoneyAdminPages";
 import { buildBalanceStepPaths, compressJobActivity, type BalancePoint, type JobActivityRow } from "./LilyMoneyViewUtils";
 import { buildBalanceHistory, findOfflineIntervals, makeActiveTimeMapper } from "./LilyMoneyHistory";
@@ -821,10 +822,10 @@ function BalanceHistoryGraph(props: HistoryGraphProps): JSX.Element {
     const markers = useMemo(() => balanceChartMarkers(analysis, selectedIdentityId), [analysis, selectedIdentityId]);
     const compressOffline = options.showTimeBetweenActions && !options.showOfflineTime && selectedIdentityId !== "all";
     const timeMapper = useMemo(() => compressOffline ? makeActiveTimeMapper(offline) : undefined, [compressOffline, offline]);
-    const set = (key: keyof HistoryOptions, value: boolean): void => props.onHistoryOptionsChange({ ...options, [key]: value });
+    const set = (key: keyof HistoryOptions, value: boolean): void => void props.onHistoryOptionsChange({ ...options, [key]: value });
     const checkbox = (key: keyof HistoryOptions, label: string, disabled: boolean = false): JSX.Element => (
         <label class="lilymoney-history-toggle" style={{ opacity: disabled ? 0.6 : 1 }}>
-            <input type="checkbox" checked={options[key]} disabled={disabled} onChange={(event): void => set(key, event.currentTarget.checked)} />
+            <input type="checkbox" checked={options[key]} disabled={disabled} onChange={(event): void => void set(key, event.currentTarget.checked)} />
             {label}
         </label>
     );
@@ -1088,11 +1089,16 @@ function MoneyBarGraph(props: {
     );
 }
 
-function MetricCard(props: { theme: WorkspaceTheme; title: string; value: string; detail?: string; large?: boolean; accent?: string }): JSX.Element {
+function MetricCard(props: { theme: WorkspaceTheme; title: string; value: string; detail?: string; large?: boolean; accent?: string; onEdit?: (()=>void) | undefined }): JSX.Element {
     const theme = props.theme;
 
     return (
         <div
+            class={props.onEdit?"lilymoney-editable-row":undefined}
+            tabIndex={props.onEdit?0:undefined}
+            title={props.onEdit?"Double-click or press Enter to edit":undefined}
+            onDblClick={props.onEdit}
+            onKeyDown={e=>{if(e.key==="Enter"&&props.onEdit){e.preventDefault();props.onEdit();}}}
             style={{
                 ...panelStyle(theme),
                 padding: props.large ? "20px" : "16px",
@@ -1983,7 +1989,7 @@ function ServerCheckpointHistory(props: { theme: WorkspaceTheme; analysis: LilyM
     );
 }
 
-function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; result: LilyMoneyDiscoveryResult }): JSX.Element {
+function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; result: LilyMoneyDiscoveryResult; onEdit?: EditHandler | undefined; editDisabled?: boolean | undefined }): JSX.Element {
     const theme = props.theme;
     const selectedPlayer: LilyMoneyPlayerAnalysis | null = props.selectedIdentityId === "all" ? null : getPlayer(props.analysis, props.selectedIdentityId);
     const selectedMetrics = useMemo(
@@ -2004,6 +2010,9 @@ function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; 
         props.analysis.players.map(currentPlayerBalance).filter((value): value is number => value !== null);
     const balance: number | null = selectedPlayer ? currentPlayerBalance(selectedPlayer) :
         savedWallets !== null ? currentBalances.reduce((sum, value) => sum + value, 0) : sumNullable(currentBalances);
+    const [balanceEditor,setBalanceEditor]=useState<null|{result:LilyMoneyDiscoveryResult; id:string}>(null);
+    const canEditBalance=!!props.onEdit&&!props.editDisabled&&knownEditVersion(props.result.adminData)&&selectedPlayer?.balanceSource==="scoreboard"&&balance!==null;
+    const editingBalance=balanceEditor!==null&&balanceEditor.result===props.result&&balanceEditor.id===selectedPlayer?.identityId&&balance!==null;
     const balanceDetail = selectedPlayer ?
         selectedPlayer.balanceSource === "scoreboard" ? "Saved scoreboard wallet" : "Last tracked balance · scoreboard wallet unavailable" :
         savedWallets !== null ? "Saved scoreboard wallets" : "Tracked wallets only · scoreboard unavailable";
@@ -2034,6 +2043,10 @@ function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; 
 
     return (
         <div class="lilymoney-overview" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+            {editingBalance&&selectedPlayer&&props.onEdit&&balance!==null?<LilyMoneyEditPanel key={selectedPlayer.identityId} disabled={props.editDisabled===true} onEdit={props.onEdit} onClose={()=>void setBalanceEditor(null)}
+                form={{title:`Set balance · ${selectedPlayer.displayName}`,detail:props.result.loggingEnabled===true?"This is saved as a normal SET_MONEY admin transaction by Bedrock World Editor.":"Persistent logging is disabled. Balance changes will not produce a transaction record.",
+                    fields:[settingField("balance","New balance",balance,{type:"money",min:MIN_CENTS,max:MAX_CENTS})],
+                    build:v=>({kind:"balance",identityId:selectedPlayer.identityId,cents:Number(v.balance)})}}/>:null}
             <div>
                 <h2 style={{ margin: 0 }}>{selectedPlayer ? selectedPlayer.displayName : "Economy Overview"}</h2>
                 <div style={{ ...smallMutedStyle(theme), marginTop: "4px" }}>
@@ -2049,7 +2062,8 @@ function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; 
                     theme={theme}
                     title={selectedPlayer ? "Balance" : "Total Wallet Balance"}
                     value={formatLilyMoneyCents(balance)}
-                    detail={balanceDetail}
+                    detail={canEditBalance?`${balanceDetail} · Double-click to edit`:balanceDetail}
+                    onEdit={canEditBalance?()=>void setBalanceEditor({result:props.result,id:selectedPlayer.identityId}):undefined}
                     large
                     accent={theme.accent}
                 />
@@ -4263,6 +4277,9 @@ function Pagination(props: { theme: WorkspaceTheme; page: number; pageCount: num
     );
 }
 
+/**
+ *
+ */
 export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.Element {
     const theme = BWE_THEME;
     const database: LilyMoneyDatabase = useMemo(() => assembleLilyMoneyDatabase(props.result), [props.result]);
@@ -4330,7 +4347,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
 
     switch (page) {
         case "overview":
-            content = <OverviewPage theme={theme} analysis={analysis} database={database} result={props.result} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
+            content = <OverviewPage theme={theme} analysis={analysis} database={database} result={props.result} onEdit={props.onEdit} editDisabled={props.editDisabled} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
             break;
         case "serverLogs":
             content = <ServerLogsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;

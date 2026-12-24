@@ -1,6 +1,9 @@
 import type { ParsedLilyMoneyEvent, LilyMoneyEventEffect } from "./LilyMoneyEvents";
 import type { BalancePoint } from "./LilyMoneyViewUtils";
 
+/**
+ *
+ */
 export interface HistoryTimeline {
     segments: BalancePoint[][];
     pointCount: number;
@@ -8,6 +11,9 @@ export interface HistoryTimeline {
     gapCount: number;
 }
 
+/**
+ *
+ */
 export interface OfflineInterval {
     start: number;
     end: number;
@@ -17,8 +23,10 @@ function isBoundary(event: ParsedLilyMoneyEvent, previousId: number | null): boo
     return !event.valid || (previousId !== null && event.record.id !== previousId + 1);
 }
 
-/** Replay observations and recorded deltas in canonical record order. Unknown or
- * unlogged history breaks the graph rather than suggesting an invented transaction. */
+/**
+ * Replay observations and recorded deltas in canonical record order. Unknown or
+ * unlogged history breaks the graph rather than suggesting an invented transaction.
+ */
 export function buildBalanceHistory(events: readonly ParsedLilyMoneyEvent[], identityId: string, netFlow: boolean): HistoryTimeline {
     const all = identityId === "all";
     const segments: BalancePoint[][] = [];
@@ -185,8 +193,10 @@ export function buildBalanceHistory(events: readonly ParsedLilyMoneyEvent[], ide
     return { segments, pointCount, partial, gapCount };
 }
 
-/** Only confirmed leave-to-join intervals in uninterrupted logs are removed.
- * Offline money movements remain present and are plotted at the collapsed time. */
+/**
+ * Only confirmed leave-to-join intervals in uninterrupted logs are removed.
+ * Offline money movements remain present and are plotted at the collapsed time.
+ */
 export function findOfflineIntervals(events: readonly ParsedLilyMoneyEvent[], identityId: string): OfflineInterval[] {
     if (identityId === "all") return [];
     const ranges: OfflineInterval[] = [];

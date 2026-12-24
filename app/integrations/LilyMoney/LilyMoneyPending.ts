@@ -2,6 +2,9 @@ import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 
 import { resolveLilyMoneyName, type LilyMoneyNameDatabase } from "./LilyMoneyNames";
 
+/**
+ *
+ */
 export interface LilyMoneyPendingReward {
     batchId: string;
 
@@ -18,6 +21,9 @@ export interface LilyMoneyPendingReward {
     alreadyCanonical: boolean;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyPendingPlayer {
     identityId: string;
 
@@ -40,6 +46,9 @@ export interface LilyMoneyPendingPlayer {
     provisionalRewardCount: number;
 }
 
+/**
+ *
+ */
 export interface LilyMoneyPendingState {
     present: boolean;
     valid: boolean;
@@ -96,6 +105,9 @@ function canonicalJobBatchIds(records: LilyMoneyRecord[]): Set<string> {
     return result;
 }
 
+/**
+ *
+ */
 export function parseLilyMoneyPendingJobState(raw: string | null, canonicalRecords: LilyMoneyRecord[], names: LilyMoneyNameDatabase): LilyMoneyPendingState {
     if (raw === null || raw === "") {
         return {

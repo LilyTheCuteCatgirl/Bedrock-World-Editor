@@ -1,3 +1,6 @@
+/**
+ *
+ */
 export function sanitizeFilename(filename: string): string {
     return filename.replace(/[<>:"/\\|?*]/g, "");
 }
@@ -22,11 +25,17 @@ function unescapeFilename(str: string): string {
     });
 }
 
+/**
+ *
+ */
 export function bufferToSafeFilename(buf: Buffer): string {
     const base64url = buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     return escapeFilename(base64url);
 }
 
+/**
+ *
+ */
 export function safeFilenameToBuffer(filename: string): Buffer {
     const unescaped = unescapeFilename(filename);
     const base64 = unescaped.replace(/-/g, "+").replace(/_/g, "/");
