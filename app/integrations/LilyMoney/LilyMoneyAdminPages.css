@@ -231,3 +231,14 @@
 }
 
 .lilymoney-admin-reference { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+
+/* Configuration editors deliberately reuse the workspace controls and panels. */
+.lilymoney-edit-panel { padding: 14px; display: grid; gap: 12px; }
+.lilymoney-edit-panel form { display: grid; gap: 12px; }
+.lilymoney-edit-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.lilymoney-edit-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 12px; }
+.lilymoney-edit-fields label { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; min-width: 0; font-size: 13px; }
+.lilymoney-edit-fields input:not([type=checkbox]), .lilymoney-edit-fields select, .lilymoney-edit-fields textarea { width: 100%; box-sizing: border-box; }
+.lilymoney-edit-fields textarea { min-height: 60px; resize: vertical; }
+.lilymoney-edit-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.lilymoney-setting-edit { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }

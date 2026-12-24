@@ -1,4 +1,6 @@
 import NBT from "prismarine-nbt";
+import { createHash } from "node:crypto";
+import type { EditSnapshot } from "./LilyMoneyEditTypes";
 import { readSavedWallets, readReservedFunds, detectSavedPackVersion, type SavedWallet, type SavedPackVersion, type ReservedFunds } from "./LilyMoneyCurrentState";
 
 import { readWorldAdminData, readPlayerIdentityIndex, readPlayerAdminData, type WorldAdminData } from "./LilyMoneyAdminData";
@@ -99,6 +101,7 @@ export interface LilyMoneyDiscoveryResult {
     packVersion: SavedPackVersion | null;
     reservedFunds: ReservedFunds;
     adminData: WorldAdminData;
+    editSnapshot?: EditSnapshot;
 }
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -494,11 +497,13 @@ export async function scanLilyMoneyData(
     onProgress?.("Reading saved wallet balances and pack version...");
     let scoreboardWallets: SavedWallet[] | null = null;
     let scoreboardPlain: unknown = null;
+    const editSnapshot: EditSnapshot = { world: dynamicPropertiesData && worldNamespace ? createHash("sha256").update(dynamicPropertiesData).digest("hex") : null, scoreboard: null, players: new Map() };
     try {
         const scoreboardData = await tab.db.get("scoreboard");
         if (scoreboardData) {
             scoreboardPlain = await parseNbtToPlain(scoreboardData);
             scoreboardWallets = readSavedWallets(scoreboardPlain);
+            editSnapshot.scoreboard = createHash("sha256").update(scoreboardData).digest("hex");
         }
     } catch {
         // Old/incomplete downloads may not contain a readable scoreboard.
@@ -524,10 +529,12 @@ export async function scanLilyMoneyData(
             if (ambiguousPlayers.has(player.identityId)) continue;
             if (adminData.players.has(player.identityId)) {
                 adminData.players.delete(player.identityId);
+                editSnapshot.players.delete(player.identityId);
                 ambiguousPlayers.add(player.identityId);
                 continue;
             }
             adminData.players.set(player.identityId, player);
+            editSnapshot.players.set(player.identityId, { key: Buffer.from(playerKeys[index]!), fingerprint: createHash("sha256").update(data).digest("hex") });
         } catch { unreadablePlayers++; }
     }
     adminData.playerRecordsScanned = playerKeys.length;
@@ -704,5 +711,6 @@ export async function scanLilyMoneyData(
         packVersion,
         reservedFunds,
         adminData,
+        editSnapshot,
     };
 }

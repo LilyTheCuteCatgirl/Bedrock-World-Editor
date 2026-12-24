@@ -4,6 +4,8 @@ import { formatLilyMoneyCents } from "./LilyMoneyAnalysis";
 import { resolveLilyMoneyName, type LilyMoneyNameDatabase } from "./LilyMoneyNames";
 import type { WorldAdminData, SavedCollection, SavedAuction, SavedOrder, SavedBounty, ShopOffer, JobDefinition, PlayerAdminData } from "./LilyMoneyAdminData";
 import { serverSettingRows, playerSettingRows, settingText, type SettingRow } from "./LilyMoneyAdminSettings";
+import { canEditJobs, canEditShop, knownEditVersion, MAX_CENTS, settingSpec, type EditHandler } from "./LilyMoneyEditTypes";
+import LilyMoneyEditPanel, { settingField, type EditForm } from "./LilyMoneyEditPanel";
 import "./LilyMoneyAdminPages.css";
 
 export type AdminPageId = "auctions" | "orders" | "bounties" | "shop" | "jobConfig" | "settings";
@@ -12,6 +14,8 @@ interface AdminProps {
     names: LilyMoneyNameDatabase;
     selectedIdentityId: string;
     loggingEnabled: boolean | null;
+    onEdit?: EditHandler | undefined;
+    editDisabled?: boolean | undefined;
 }
 type Cell = JSX.Element | string | number | null;
 interface Column<T> {
@@ -280,7 +284,44 @@ function BountiesPage(props: AdminProps): JSX.Element {
             ]}/>
     </div>;
 }
+const priceSpec = {type:"money",min:0,max:MAX_CENTS} as const;
+const rewardSpec = {type:"money",min:1,max:MAX_CENTS} as const;
+const boolSpec = {type:"boolean"} as const;
+function useConfigEditor(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled">) {
+    const [active,setActive]=useState<{form:EditForm; admin:WorldAdminData; serial:number}|null>(null);
+    const open=(form:EditForm)=>setActive(prev=>({form,admin:props.admin,serial:(prev?.serial??0)+1}));
+    const panel=active&&active.admin===props.admin&&props.onEdit?<LilyMoneyEditPanel key={active.serial} form={active.form} onEdit={props.onEdit} disabled={props.editDisabled===true} onClose={()=>setActive(null)}/>:null;
+    return {open,panel};
+}
+function shopForm(row: ShopOffer): EditForm {
+    return {title:"Edit "+itemName(row.itemId,row.template),detail:clean(row.category)||row.category,fields:[
+        settingField("buy","Buy price",row.buyCents,priceSpec),settingField("allowBuy","Allow buying",row.allowBuy,boolSpec),
+        settingField("sell","Sell price",row.sellCents,priceSpec),settingField("allowSell","Allow selling",row.allowSell,boolSpec),
+    ],build:v=>({kind:"shop",key:row.key,buy:Number(v.buy),sell:Number(v.sell),allowBuy:v.allowBuy===true,allowSell:v.allowSell===true})};
+}
+function jobForm(job: JobDefinition): EditForm {
+    return {title:"Edit "+clean(job.name),fields:[
+        {key:"name",label:"Job name",value:job.name},{key:"description",label:"Description",value:job.description,multiline:true},
+        settingField("enabled","Enabled",job.enabled,boolSpec),settingField("allowPlacedBreak","Reward placed-block breaks",job.allowPlacedBreak,boolSpec),
+    ],build:v=>({kind:"job",id:job.id,name:String(v.name),description:String(v.description),enabled:v.enabled===true,allowPlacedBreak:v.allowPlacedBreak===true})};
+}
+function ruleForm(job: JobDefinition,rule?:JobDefinition["rules"][number]): EditForm {
+    const actionSpec = {type:"choice",choices:["Break","Place","Kill"]} as const;
+    return {title:(rule?"Edit reward · ":"Add reward · ")+clean(job.name),fields:[
+        {...settingField("action","Action",rule?.action??"Break",actionSpec),readOnly:!!rule},
+        {key:"itemId",label:"Item or entity ID (namespace:name)",value:rule?.itemId??"minecraft:",readOnly:!!rule},
+        settingField("reward","Reward per action",rule?.rewardCents??100,rewardSpec),
+    ],build:v=>({kind:"rule",id:job.id,action:String(v.action) as "Break"|"Place"|"Kill",itemId:String(v.itemId).trim(),reward:Number(v.reward),create:!rule}),
+    ...(rule?{remove:{kind:"rule" as const,id:job.id,action:rule.action,itemId:rule.itemId,reward:null,create:false}}:{})};
+}
+function editNotice(props:AdminProps, supported:boolean): JSX.Element|null {
+    if (!props.onEdit) return <Notice>Editing requires a world opened in Copy until save mode and a readable saved LilyMoney namespace.</Notice>;
+    if (!supported) return <Notice>Editing is unavailable for reference, incomplete or unsupported saved formats. Save the configuration in the supported addon first.</Notice>;
+    return null;
+}
 function ShopPage(props: AdminProps): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=canEditShop(props.admin)&&!!props.onEdit;
     const saved=props.admin.shop;
     const [preview,setPreview]=useState(props.admin.packVersion?.version==="3.5.0" && props.admin.packVersion.source!=="local manifest");
     const reference=preview && saved.status==="missing";
@@ -292,6 +333,8 @@ function ShopPage(props: AdminProps): JSX.Element {
         {saved.status==="missing"?<label class="lilymoney-admin-reference"><input type="checkbox" checked={preview} onChange={e=>setPreview(e.currentTarget.checked)}/> View v3.5.0 bundled catalog (reference)</label>:null}
         {reference?<Notice warning>Reference catalog only — these are the v3.5.0 bundled prices, not prices read from this world. The addon can filter unavailable item types at runtime.</Notice>:null}
         <Summary items={[{label:reference?"Reference offers":"Readable offers",value:number(shop.rows.length)},{label:"Categories",value:number(categories.length)},{label:"Sell-enabled offers",value:number(shop.rows.filter(r=>r.allowSell).length)}]}/>
+        {editNotice(props,canEditShop(props.admin))}
+        {editor.panel}
         <SearchableTable<ShopOffer> minWidth={760} rows={shop.rows} keyFor={r=>r.key} placeholder="Search item or category" empty="No readable saved shop offers."
             searchText={r=>`${clean(r.category)} ${r.itemId} ${itemName(r.itemId,r.template)}`}
             filterLabel="All categories" filters={categories} filterRow={(r,f)=>r.category===f}
@@ -301,12 +344,15 @@ function ShopPage(props: AdminProps): JSX.Element {
                 {label:"Type",cell:r=>r.template?"Custom / exact item":"Standard item"},
                 {label:"Buy / item",align:"right",tone:r=>r.allowBuy?"loss":"neutral",cell:r=>r.allowBuy?<strong>{money(r.buyCents)}</strong>:<span class="lilymoney-admin-muted">Disabled · {money(r.buyCents)}</span>},
                 {label:"Sell / item",align:"right",tone:r=>r.allowSell?"gain":"neutral",cell:r=>r.allowSell?<strong>{money(r.sellCents)}</strong>:<span class="lilymoney-admin-muted">Disabled · {money(r.sellCents)}</span>},
+                ...(editable?[{label:"Edit",cell:(r:ShopOffer)=><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(shopForm(r))}>Edit</button>}]:[]),
             ]}/>
-        <Notice>{reference?"These reference prices are not saved to the world.":"Prices are the saved configured values, not transaction averages. Editing prices will be added in the next patch."}</Notice>
+        <Notice>{reference?"These reference prices are not saved to the world.":"Prices are the configured values, not transaction averages. Apply changes to the world copy, then use BWE Save."}</Notice>
     </div>;
 }
 type JobRule = JobDefinition["rules"][number] & { jobId: string; jobName: string };
 function JobConfigPage(props: AdminProps): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=canEditJobs(props.admin)&&!!props.onEdit;
     const saved=props.admin.jobs;
     const [preview,setPreview]=useState(props.admin.packVersion?.version==="3.5.0" && props.admin.packVersion.source!=="local manifest");
     const reference=preview && saved.status==="missing";
@@ -325,6 +371,8 @@ function JobConfigPage(props: AdminProps): JSX.Element {
         <Summary items={[{label:reference?"Reference jobs":"Readable jobs",value:number(jobs.rows.length)},{label:"Enabled jobs",value:number(jobs.rows.filter(j=>j.enabled).length)},
             {label:"Configured reward rules",value:number(jobs.rows.reduce((sum,j)=>sum+j.rules.length,0))},
             ...(props.selectedIdentityId==="all"?[]:[{label:`${scope(props)}'s assigned job`,value:selectedJob}])]} />
+        {editNotice(props,canEditJobs(props.admin))}
+        {editor.panel}
         <SearchableTable<JobDefinition> rows={jobs.rows} keyFor={j=>j.id} placeholder="Search job definitions" empty="No readable saved jobs." searchText={j=>`${j.name} ${j.id} ${j.description}`}
             columns={[
                 {label:"Job",cell:j=><div class="lilymoney-admin-cell"><strong>{clean(j.name)}</strong><small>{j.id}{player?.jobIds.includes(j.id)?" · Assigned":""}</small></div>},
@@ -332,6 +380,7 @@ function JobConfigPage(props: AdminProps): JSX.Element {
                 {label:"Enabled",cell:j=>j.enabled?"Yes":"No"},
                 {label:"Reward placed-block breaks",cell:j=>j.allowPlacedBreak?"Allowed":"Disallowed"},
                 {label:"Reward rules",cell:j=><button class="lilymoney-mc-button" type="button" onClick={()=>setJobFilter(j.id)}>{number(j.rules.length)} · View rewards</button>},
+                ...(editable?[{label:"Edit",cell:(j:JobDefinition)=><div class="lilymoney-edit-actions"><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(jobForm(j))}>Edit job</button><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open(ruleForm(j))}>Add reward</button></div>}]:[]),
             ]}/>
         <div class="lilymoney-admin-section-title"><h3>Configured reward rules</h3>
             <select aria-label="Filter rules by job" class="lilymoney-select" value={effectiveJobFilter} onChange={e=>setJobFilter(e.currentTarget.value)}>
@@ -341,25 +390,36 @@ function JobConfigPage(props: AdminProps): JSX.Element {
         <SearchableTable<JobRule> key={effectiveJobFilter} rows={rules} keyFor={r=>JSON.stringify([r.jobId,r.action,r.itemId])} placeholder="Search reward item or mob" empty="No readable reward rules."
             searchText={r=>`${r.jobName} ${r.jobId} ${r.itemId} ${nice(r.itemId)} ${r.action}`}
             filterLabel="All actions" filters={["Break","Place","Kill"].map(value=>({value,label:value}))} filterRow={(r,f)=>r.action===f}
-            columns={[{label:"Job",cell:r=>clean(r.jobName)},{label:"Action",cell:r=>r.action},{label:"Item / mob",cell:r=><Item itemId={r.itemId}/>},{label:"Reward / action",cell:r=>money(r.rewardCents)}]}/>
+            columns={[{label:"Job",cell:r=>clean(r.jobName)},{label:"Action",cell:r=>r.action},{label:"Item / mob",cell:r=><Item itemId={r.itemId}/>},{label:"Reward / action",cell:r=>money(r.rewardCents)},
+                ...(editable?[{label:"Edit",cell:(r:JobRule)=><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>{const job=jobs.rows.find(j=>j.id===r.jobId);if(job)editor.open(ruleForm(job,r));}}>Edit</button>}]:[])]}/>
     </div>;
 }
-function SettingsGroups(props: { rows: SettingRow[] }): JSX.Element {
+function SettingsGroups(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"|"selectedIdentityId"> & { rows: SettingRow[] }): JSX.Element {
+    const editor=useConfigEditor(props);
+    const editable=!!props.onEdit&&knownEditVersion(props.admin);
     const [query,setQuery]=useState("");
     const filtered=props.rows.filter(row=>`${row.group} ${row.label} ${row.key} ${settingText(row.value)} ${row.source}`.toLowerCase().includes(query.trim().toLowerCase()));
     const groups=[...new Set(filtered.map(r=>r.group))];
     return <div class="lilymoney-admin-settings">
         <input aria-label="Search settings" type="search" class="lilymoney-input" placeholder="Search settings" value={query} onInput={e=>setQuery(e.currentTarget.value)}/>
+        {editor.panel}
         {groups.length? <div class="lilymoney-admin-setting-grid">{groups.map(group=><section class="lilymoney-admin-panel" key={group}>
             <h3>{group}</h3>
             <dl>{filtered.filter(r=>r.group===group).map((r,i)=><div key={r.key+":"+i}>
                 <dt>{r.label}<small>{r.source}</small></dt>
-                <dd class={`lilymoney-setting-value${r.value===true?" on":r.value===false?" off":""}`}>{r.money&&typeof r.value==="number"?money(r.value):settingText(r.value)}</dd>
+                <dd class={`lilymoney-setting-value${r.value===true?" on":r.value===false?" off":""}`}><span class="lilymoney-setting-edit">
+                    {r.money&&typeof r.value==="number"?money(r.value):settingText(r.value)}
+                    {editable&&r.target&&r.value!==null&&settingSpec(r.target,r.key)?<button class="lilymoney-mc-button" type="button" disabled={props.editDisabled===true} onClick={()=>{
+                        const target=r.target!, spec=settingSpec(target,r.key)!;
+                        editor.open({title:"Edit "+r.label,fields:[settingField(r.key,r.label,r.value!,spec)],build:v=>({kind:"setting",target,identityId:props.selectedIdentityId,key:r.key,value:v[r.key]!})});
+                    }}>Edit</button>:null}
+                </span></dd>
             </div>)}</dl>
         </section>)}</div>:<div class="lilymoney-admin-empty">No settings match your search.</div>}
     </div>;
 }
-function AutoSellSettings(props: {admin: WorldAdminData; player: PlayerAdminData}): JSX.Element {
+function AutoSellSettings(props: Pick<AdminProps,"admin"|"onEdit"|"editDisabled"> & {player: PlayerAdminData}): JSX.Element {
+    const editor=useConfigEditor(props);
     const {admin,player}=props;
     if (!player.autoSell) return <Notice warning>{player.autoSellIssue??"Auto-sell preferences are unavailable."}</Notice>;
     const offers=new Map<string,number|null>();
@@ -371,6 +431,8 @@ function AutoSellSettings(props: {admin: WorldAdminData; player: PlayerAdminData
     const items=player.autoSell.items.map(id=>({id,price:offers.get(id)}));
     return <section class="lilymoney-admin-page">
         <div class="lilymoney-admin-section-title"><h3>Auto-sell preferences</h3><span>{player.autoSellStored?(player.autoSell.paused?"Paused":"Not paused"):"No saved preferences"}</span></div>
+        {props.onEdit&&knownEditVersion(admin)?<div><button type="button" class="lilymoney-mc-button" disabled={props.editDisabled===true} onClick={()=>editor.open({title:"Edit auto-sell pause",fields:[settingField("paused","Paused",player.autoSell!.paused,boolSpec)],build:v=>({kind:"autoSellPause",identityId:player.identityId,paused:v.paused===true})})}>Edit pause</button></div>:null}
+        {editor.panel}
         <SearchableTable rows={items} keyFor={r=>r.id} searchText={r=>r.id+" "+nice(r.id)} placeholder="Search auto-sell items" empty="No items configured for auto-sell."
             columns={[
                 {label:"Item",cell:r=><Item itemId={r.id}/>},
@@ -397,7 +459,7 @@ function SettingsPage(props: AdminProps): JSX.Element {
             <>
                 {props.admin.serverOptions.issue?<Notice warning>{`Server options: ${props.admin.serverOptions.issue}`}</Notice>:null}
                 {props.admin.personalDefaults.issue?<Notice warning>{`Default player settings: ${props.admin.personalDefaults.issue}`}</Notice>:null}
-                <SettingsGroups key="server" rows={serverSettingRows(props.admin,props.loggingEnabled)}/>
+                <SettingsGroups key="server" {...props} rows={serverSettingRows(props.admin,props.loggingEnabled)}/>
                 {props.selectedIdentityId==="all"?<Notice>Select a player in the workspace selector to inspect their personal settings.</Notice>:null}
             </>:
             <>
@@ -405,15 +467,16 @@ function SettingsPage(props: AdminProps): JSX.Element {
                 {player?
                     <>
                         {player.displayOptions.issue?<Notice warning>{player.displayOptions.issue}</Notice>:null}
-                        <SettingsGroups key={player.identityId} rows={playerSettingRows(props.admin,player)}/>
-                        <AutoSellSettings admin={props.admin} player={player}/>
+                        <SettingsGroups key={player.identityId} {...props} rows={playerSettingRows(props.admin,player)}/>
+                        <AutoSellSettings key={player.identityId} {...props} player={player}/>
                     </>:
                     <Notice warning>No unambiguous saved player NBT record matches this scoreboard identity. Personal values are not guessed from the player's name.</Notice>}
                 <small class="lilymoney-admin-muted">{number(props.admin.players.size)} matched player settings records / {number(props.admin.playerRecordsScanned)} scanned.</small>
                 {props.admin.playerScanIssues.length?<details class="lilymoney-admin-notice"><summary>Player settings scan notes</summary><ul>{props.admin.playerScanIssues.map((issue,i)=><li key={i}>{issue}</li>)}</ul></details>:null}
                 <Notice>Pending payment requests are session-only and are not saved to the world; accepted requests appear as ordinary PAY transactions.</Notice>
             </>}
-        <Notice>Read-only settings. No world data will be changed from these pages yet.</Notice>
+        {editNotice(props,knownEditVersion(props.admin))}
+        <Notice>Logging controls remain read-only until logging transitions are supported. Settings changes apply to the world copy; use BWE Save to persist them.</Notice>
     </div>;
 }
 

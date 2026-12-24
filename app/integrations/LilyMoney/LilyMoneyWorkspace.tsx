@@ -7,6 +7,7 @@ import type { LilyMoneyDiscoveryResult, LilyMoneyPropertySummary, LilyMoneyStora
 import type { LilyMoneyEventEffect, LilyMoneyKnownEventType, ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 import LilyMoneyAddonInfo from "./LilyMoneyAddonInfo";
+import type { EditHandler } from "./LilyMoneyEditTypes";
 import LilyMoneyAdminPage, { type AdminPageId } from "./LilyMoneyAdminPages";
 import { buildBalanceStepPaths, compressJobActivity, type BalancePoint, type JobActivityRow } from "./LilyMoneyViewUtils";
 import { buildBalanceHistory, findOfflineIntervals, makeActiveTimeMapper } from "./LilyMoneyHistory";
@@ -23,6 +24,9 @@ interface LilyMoneyWorkspaceProps {
     scanError: string | null;
     onBack(this: void): void;
     onRescan(this: void): void;
+    onEdit?: EditHandler | undefined;
+    editDisabled?: boolean | undefined;
+    editing?: boolean | undefined;
 }
 
 interface WorkspaceTheme {
@@ -4343,7 +4347,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
         case "shop":
         case "jobConfig":
         case "settings":
-            content = <LilyMoneyAdminPage key={page} page={page} admin={props.result.adminData} names={props.result.nameDatabase} selectedIdentityId={effectiveIdentityId} loggingEnabled={props.result.loggingEnabled} />;
+            content = <LilyMoneyAdminPage key={page} page={page} admin={props.result.adminData} names={props.result.nameDatabase} selectedIdentityId={effectiveIdentityId} loggingEnabled={props.result.loggingEnabled} onEdit={props.onEdit} editDisabled={props.editDisabled} />;
             break;
         case "raw":
             content = <RawRecordsPage theme={theme} analysis={analysis} database={database} selectedIdentityId={effectiveIdentityId} />;
@@ -4385,7 +4389,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                 }}
             >
                 <div style={{ display: "flex", alignItems: "center", gap: "12px", minWidth: 0 }}>
-                    <button type="button" class="lilymoney-mc-button" onClick={props.onBack} style={buttonStyle(theme)}>
+                    <button type="button" class="lilymoney-mc-button" onClick={props.onBack} disabled={props.editing === true} style={buttonStyle(theme)}>
                         Back
                     </button>
 
@@ -4397,7 +4401,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
                     </div>
                 </div>
 
-                <button type="button" class="lilymoney-mc-button" onClick={props.onRescan} disabled={props.scanning} style={buttonStyle(theme)}>
+                <button type="button" class="lilymoney-mc-button" onClick={props.onRescan} disabled={props.scanning || props.editing === true} style={buttonStyle(theme)}>
                     {props.scanning ? "Scanning…" : "Rescan"}
                 </button>
             </header>

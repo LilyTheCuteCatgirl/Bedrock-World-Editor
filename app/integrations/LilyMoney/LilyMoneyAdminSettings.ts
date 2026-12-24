@@ -1,3 +1,4 @@
+import type { SettingTarget } from "./LilyMoneyEditTypes";
 import type { PlayerAdminData, SettingsDocument, SettingValue, WorldAdminData } from "./LilyMoneyAdminData";
 
 export interface SettingRow {
@@ -7,6 +8,7 @@ export interface SettingRow {
     value: SettingValue | null;
     source: string;
     money?: boolean;
+    target?: SettingTarget;
 }
 type Field = readonly [key: string, label: string, defaultValue: SettingValue, money?: boolean];
 type Group = readonly [title: string, fields: readonly Field[]];
@@ -87,10 +89,10 @@ function extras(groups: readonly Group[], doc: SettingsDocument, source: string)
 }
 export function serverSettingRows(admin: WorldAdminData, loggingEnabled: boolean | null): SettingRow[] {
     return [
-        { key: "startingMoney", label: "Starting money", group: "General Economy", value: admin.startingMoneyCents, source: admin.startingMoneyIssue ?? "Saved value or addon default (zero)", money: true },
-        ...fields(SERVER_FIELDS, admin.serverOptions, knownDefaults(admin)), ...extras(SERVER_FIELDS, admin.serverOptions, "Saved server option"),
+        { target:"server", key: "startingMoney", label: "Starting money", group: "General Economy", value: admin.startingMoneyCents, source: admin.startingMoneyIssue ?? "Saved value or addon default (zero)", money: true },
+        ...fields(SERVER_FIELDS, admin.serverOptions, knownDefaults(admin)).map(r=>({...r,target:"server" as const})), ...extras(SERVER_FIELDS, admin.serverOptions, "Saved server option"),
         { key: "logging", label: "Persistent transaction logging", group: "Logging & History", value: loggingEnabled, source: "Saved world logging state" },
-        ...fields(DEFAULT_FIELDS, admin.personalDefaults, knownDefaults(admin), "Saved server default"), ...extras(DEFAULT_FIELDS, admin.personalDefaults, "Saved server default"),
+        ...fields(DEFAULT_FIELDS, admin.personalDefaults, knownDefaults(admin), "Saved server default").map(r=>({...r,target:"defaults" as const})), ...extras(DEFAULT_FIELDS, admin.personalDefaults, "Saved server default"),
     ];
 }
 const inheritedKeys = new Set(["notifications", "duration", "confirmBuy", "confirmSell", "confirmAuctionBuy", "confirmAuctionList"]);
@@ -115,15 +117,19 @@ export function playerSettingRows(admin: WorldAdminData, player: PlayerAdminData
             positionOverrides.length ? row(position, tagGroup, positionOverrides[0]!, positionOverrides.length > 1 ? "Conflicting saved tags; first takes precedence" : "Saved player tag") :
             playerFallback(position, tagGroup, admin),
         tagged(["sound", "Money sounds", true], "Sounds", admin, player, "lilymoney:sound_on", "lilymoney:sound_off"),
-        tagged(["compact", "Compact money display", false], "Number Formatting", admin, player, "lilymoney:compact_numbers", "lilymoney:compact_off"),
+
     ];
+    const compact=tagged(["compact","Compact money display",false],"Number Formatting",admin,player,"lilymoney:compact_numbers","lilymoney:compact_off");
+    const smart=resolve(["smart","Smart money display",false],"Number Formatting",player.displayOptions,knownDefaults(admin),"Saved player override");
+    const mode = smart.value === true ? "Smart" : smart.value === false && compact.value === true ? "Compact" : smart.value === false && compact.value === false ? "Full" : null;
+    rows.push({key:"mode",label:"Money display format",group:"Number Formatting",value:mode,source:mode === null ? "Unavailable" : "Saved tags and display options"});
     for (const [group, list] of DISPLAY_FIELDS) for (const field of list) {
+        if(field[0]==="smart") continue;
         const doc = player.displayOptions;
         if (doc.values === null) rows.push(row(field, group, null, doc.issue ?? "Unreadable player options"));
         else if (ownValue(doc, field[0]) !== undefined) rows.push(resolve(field, group, doc, knownDefaults(admin), "Saved player override"));
         else if (inheritedKeys.has(field[0])) rows.push(playerFallback(field, group, admin));
         else rows.push(resolve(field, group, doc, knownDefaults(admin)));
     }
-    rows.push(...extras(DISPLAY_FIELDS, player.displayOptions, "Saved player override"));
-    return rows;
+    return [...rows.map(r=>({...r,target:"player" as const})),...extras(DISPLAY_FIELDS, player.displayOptions,"Saved player override")];
 }
