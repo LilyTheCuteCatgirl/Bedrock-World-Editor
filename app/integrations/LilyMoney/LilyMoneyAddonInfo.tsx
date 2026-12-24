@@ -1,6 +1,7 @@
 import type { JSX } from "preact";
 import _React from "preact/compat";
 import { shell } from "@electron/remote";
+import type { SavedPackVersion } from "./LilyMoneyCurrentState";
 
 type CommandType = "player" | "mixed" | "admin";
 
@@ -67,6 +68,36 @@ const COMMANDS: CommandHelp[] = [
             "Examples: /pay Lily 50, /pay Steve 12.75",
             "You cannot pay money you do not have or pay yourself. Amounts can use cents, like 12.75.",
         ],
+    },
+    {
+        name: "/payrequest",
+        type: "player",
+        summary: "Request money from another player",
+        body: ["Request a payment; accepted requests are recorded as ordinary PAY transactions.", "Use /payrequest <player> <amount>, /payaccept [name], or /paydeny [name]."],
+    },
+    {
+        name: "/autosell",
+        type: "player",
+        summary: "Automatically sell eligible shop items",
+        body: ["Use /autosell to manage eligible items or /autosell <item> [on/off] to toggle one."],
+    },
+    {
+        name: "/bounty",
+        type: "player",
+        summary: "View and place bounties",
+        body: ["Bounty contributions reserve wallet funds. Claims and refunds return funds to player wallets."],
+    },
+    {
+        name: "/order",
+        type: "player",
+        summary: "Browse and create item orders",
+        body: ["Orders reserve the owner's money until items are supplied or remaining funds are refunded."],
+    },
+    {
+        name: "/moneyhelp",
+        type: "player",
+        summary: "Open command help",
+        body: ["See the available commands and their usage in the installed addon."],
     },
     {
         name: "/moneysettings",
@@ -222,12 +253,16 @@ function LinkButtons(props: { links: ExternalLink[] }): JSX.Element {
     );
 }
 
-export default function LilyMoneyAddonInfo(): JSX.Element {
+export default function LilyMoneyAddonInfo(props: { packVersion: SavedPackVersion | null }): JSX.Element {
     return (
         <div style={{ display: "grid", gap: "16px" }}>
             <div>
                 <h2 style={{ margin: 0 }}>Addon Information</h2>
-                <div style={{ marginTop: "4px", opacity: 0.7 }}>Lily's Money v3.3.0 help, commands, downloads, and credits.</div>
+                <div style={{ marginTop: "4px", opacity: 0.7 }}>Lily's Money help, commands, downloads, and credits (through v3.5.0).</div>
+                <div style={{ marginTop: "8px" }}>
+                    {props.packVersion ? `Detected pack version: ${props.packVersion.version} (${props.packVersion.source})` : "Pack version could not be detected; saved event formats are detected directly."}
+                </div>
+                <div style={{ marginTop: "4px", opacity: 0.7 }}>Some commands and features require a newer addon version and enabled server settings.</div>
             </div>
 
             <section style={sectionStyle()}>

@@ -292,3 +292,29 @@
         display: none !important;
     }
 }
+
+
+.lilymoney-history-options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+    padding: 4px 4px 8px;
+}
+
+.lilymoney-history-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.lilymoney-history-toggle:has(input:disabled) {
+    cursor: default;
+}
+
+.lilymoney-history-toggle input {
+    margin: 0;
+    accent-color: var(--accent-color, #6ea8fe);
+}

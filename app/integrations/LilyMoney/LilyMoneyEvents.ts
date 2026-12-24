@@ -7,6 +7,13 @@ export type LilyMoneyKnownEventType =
     | "SHOP_BUY"
     | "SHOP_SELL"
     | "AH_BUY"
+    | "AUTO_SELL"
+    | "BOUNTY_ADD"
+    | "BOUNTY_CLAIM"
+    | "BOUNTY_REFUND"
+    | "ORDER_CREATE"
+    | "ORDER_FULFILL"
+    | "ORDER_REFUND"
     | "BUY_COMMAND"
     | "SELL_COMMAND"
     | "ADD_MONEY"
@@ -72,6 +79,8 @@ export interface ParsedLilyMoneyEvent {
 
     itemId: string | null;
     itemName: string | null;
+    orderId: string | null;
+    reservedAfterCents: number | null;
 
     jobId: string | null;
     action: string | null;
@@ -93,6 +102,14 @@ const KNOWN_TYPES = new Set<LilyMoneyKnownEventType>([
     "SHOP_SELL",
 
     "AH_BUY",
+
+    "AUTO_SELL",
+    "BOUNTY_ADD",
+    "BOUNTY_CLAIM",
+    "BOUNTY_REFUND",
+    "ORDER_CREATE",
+    "ORDER_FULFILL",
+    "ORDER_REFUND",
 
     "BUY_COMMAND",
     "SELL_COMMAND",
@@ -184,6 +201,9 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
 
     let itemName: string | null = null;
 
+    let orderId: string | null = null;
+    let reservedAfterCents: number | null = null;
+
     let jobId: string | null = null;
 
     let action: string | null = null;
@@ -222,6 +242,8 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
 
             itemId,
             itemName,
+            orderId,
+            reservedAfterCents,
 
             jobId,
             action,
@@ -296,7 +318,8 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
         }
 
         case "SHOP_BUY":
-        case "SHOP_SELL": {
+        case "SHOP_SELL":
+        case "AUTO_SELL": {
             const player = person(0, 1, knownType === "SHOP_BUY" ? "buyer" : "seller");
 
             itemId = requireString(2, "Item ID");
@@ -321,6 +344,42 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
                 );
             }
 
+            break;
+        }
+
+        case "BOUNTY_ADD":
+        case "BOUNTY_CLAIM":
+        case "BOUNTY_REFUND": {
+            const actor = person(0, 1, knownType === "BOUNTY_ADD" ? "contributor" : knownType === "BOUNTY_CLAIM" ? "claimant" : "refund recipient");
+            person(2, 3, "bounty target");
+            amountCents = requireInt(4, "Bounty amount");
+            const after = requireInt(5, "Wallet balance after");
+            reservedAfterCents = requireInt(6, "Bounty total after");
+            if (amountCents !== null && amountCents <= 0) errors.push("Bounty amount must be positive.");
+            if (reservedAfterCents !== null && reservedAfterCents < 0) errors.push("Bounty total cannot be negative.");
+            if (amountCents !== null && amountCents > 0) {
+                effects.push(makeEffect(actor, knownType === "BOUNTY_ADD" ? -amountCents : amountCents, after));
+            }
+            break;
+        }
+
+        case "ORDER_CREATE":
+        case "ORDER_FULFILL":
+        case "ORDER_REFUND": {
+            const actor = person(0, 1, knownType === "ORDER_FULFILL" ? "supplier" : "owner");
+            person(2, 3, "order owner");
+            orderId = requireString(4, "Order ID");
+            itemId = requireString(5, "Item ID");
+            quantity = requireInt(6, "Quantity");
+            amountCents = requireInt(7, "Order amount");
+            const after = requireInt(8, "Wallet balance after");
+            reservedAfterCents = requireInt(9, "Order escrow after");
+            if (amountCents !== null && amountCents <= 0) errors.push("Order amount must be positive.");
+            if (quantity !== null && quantity <= 0) errors.push("Order quantity must be positive.");
+            if (reservedAfterCents !== null && reservedAfterCents < 0) errors.push("Order escrow cannot be negative.");
+            if (amountCents !== null && amountCents > 0) {
+                effects.push(makeEffect(actor, knownType === "ORDER_CREATE" ? -amountCents : amountCents, after));
+            }
             break;
         }
 
@@ -493,6 +552,7 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
                 errors.push(`Full checkpoint declares ${declaredFullCheckpointCount} rows but contains ${rows.length}.`);
             }
 
+            const checkpointIds = new Set<string>();
             for (let index: number = 0; index < rows.length; index++) {
                 const row: unknown = rows[index];
 
@@ -509,6 +569,9 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
                 if (!identityId) {
                     errors.push(`Full checkpoint row ${index} has no identity ID.`);
                 }
+
+                if (checkpointIds.has(identityId)) errors.push(`Duplicate identity ${identityId} in full checkpoint.`);
+                checkpointIds.add(identityId);
 
                 if (row[1] !== null && balance === null) {
                     errors.push(`Full checkpoint row ${index} balance is not a safe integer or null.`);
@@ -566,6 +629,8 @@ export function parseLilyMoneyEvent(record: LilyMoneyRecord, names: LilyMoneyNam
 
         itemId,
         itemName,
+        orderId,
+        reservedAfterCents,
 
         jobId,
         action,

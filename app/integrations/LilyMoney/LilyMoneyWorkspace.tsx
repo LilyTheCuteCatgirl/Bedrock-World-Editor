@@ -8,6 +8,7 @@ import type { LilyMoneyEventEffect, ParsedLilyMoneyEvent } from "./LilyMoneyEven
 import type { LilyMoneyRecord } from "./LilyMoneyRecords";
 import LilyMoneyAddonInfo from "./LilyMoneyAddonInfo";
 import { buildBalanceStepPaths, compressJobActivity, type BalancePoint, type JobActivityRow } from "./LilyMoneyViewUtils";
+import { buildBalanceHistory, findOfflineIntervals, makeActiveTimeMapper } from "./LilyMoneyHistory";
 import "./LilyMoneyWorkspace.css";
 import { useElementSize } from "../../reactUtilFuncs";
 import { measureTextWidth } from "../../../src/utils/miscUtils";
@@ -41,12 +42,6 @@ interface WorkspaceTheme {
     blue: string;
     teal: string;
     shadow: string;
-}
-
-interface BalanceTimeline {
-    segments: BalancePoint[][];
-    pointCount: number;
-    cleanOfflineSpans: number;
 }
 
 interface DatabaseHealth {
@@ -140,7 +135,7 @@ interface BalanceAuditRow {
     baseline: boolean;
 }
 
-type TransactionCategory = "shop" | "payment" | "auction" | "admin" | "command";
+type TransactionCategory = "shop" | "autosell" | "payment" | "auction" | "bounty" | "order" | "admin" | "command";
 
 type MoneyDirection = "gain" | "loss" | "neutral";
 
@@ -212,7 +207,7 @@ function sumNullable(values: (number | null)[]): number | null {
 }
 
 function currentPlayerBalance(player: LilyMoneyPlayerAnalysis): number | null {
-    return player.provisionalBalanceCents ?? player.latestCommittedBalanceCents;
+    return player.savedBalanceCents ?? player.provisionalBalanceCents ?? player.latestCommittedBalanceCents;
 }
 
 function userFacingJobRewards(player: LilyMoneyPlayerAnalysis): number {
@@ -318,6 +313,20 @@ function describeEvent(event: ParsedLilyMoneyEvent): string {
             return `${person} bought ${quantity.toLocaleString()} × ${item} for ${amount}`;
         case "SHOP_SELL":
             return `${person} sold ${quantity.toLocaleString()} × ${item} for ${amount}`;
+        case "AUTO_SELL":
+            return `${person} automatically sold ${quantity.toLocaleString()} × ${item} for ${amount}`;
+        case "BOUNTY_ADD":
+            return `${person} placed ${amount} on ${secondPerson}'s bounty`;
+        case "BOUNTY_CLAIM":
+            return `${person} claimed ${amount} from ${secondPerson}'s bounty`;
+        case "BOUNTY_REFUND":
+            return `${person} received a ${amount} bounty refund for ${secondPerson}`;
+        case "ORDER_CREATE":
+            return `${person} reserved ${amount} for order ${event.orderId} • ${quantity} × ${item}`;
+        case "ORDER_FULFILL":
+            return `${person} fulfilled ${secondPerson}'s order ${event.orderId} • ${quantity} × ${item} for ${amount}`;
+        case "ORDER_REFUND":
+            return `${person} received ${amount} from order ${event.orderId} escrow`;
         case "PAY":
             return `${person} paid ${secondPerson} ${amount}`;
         case "AH_BUY":
@@ -428,171 +437,12 @@ function eventEffectForPlayer(event: ParsedLilyMoneyEvent, identityId: string): 
     return event.effects.find((effect: LilyMoneyEventEffect): boolean => effect.identityId === identityId) ?? null;
 }
 
-function playerBalanceTimeline(analysis: LilyMoneyAnalysis, selectedIdentityId: string): BalanceTimeline {
-    if (selectedIdentityId === "all") {
-        const segments: BalancePoint[][] = [];
-        let points: BalancePoint[] = [];
-        let pointCount = 0;
-
-        for (const event of analysis.events) {
-            if (event.type === "LOGGING_DISABLED" || event.type === "LOGGING_ENABLED") {
-                if (points.length > 0) segments.push(points);
-                points = [];
-                continue;
-            }
-
-            if (event.type !== "FULL_BALANCE_CHECKPOINT") continue;
-
-            const balances: number[] = event.fullCheckpointRows
-                .map((row): number | null => row.balanceCents)
-                .filter((value: number | null): value is number => value !== null);
-
-            if (balances.length === 0) continue;
-
-            points.push({
-                recordId: event.record.id,
-                timestamp: event.record.timestamp,
-                balanceCents: balances.reduce((sum: number, value: number): number => sum + value, 0),
-            });
-            pointCount++;
-        }
-        if (points.length > 0) segments.push(points);
-
-        return {
-            segments,
-            pointCount,
-            cleanOfflineSpans: 0,
-        };
-    }
-
-    const segments: BalancePoint[][] = [];
-    let current: BalancePoint[] = [];
-    let connected: boolean | null = null;
-    let trusted = true;
-    let lastDisplayBalance: number | null = null;
-    let lastDisplayTimestamp: number | null = null;
-    let pointCount = 0;
-    let cleanOfflineSpans = 0;
-
-    const appendPoint = (recordId: number, timestamp: number, balanceCents: number): void => {
-        const point: BalancePoint = {
-            recordId,
-            timestamp,
-            balanceCents,
-        };
-
-        const previous: BalancePoint | undefined = current[current.length - 1];
-        if (previous?.timestamp !== point.timestamp || previous.balanceCents !== point.balanceCents) {
-            current.push(point);
-            pointCount++;
-        }
-
-        lastDisplayBalance = balanceCents;
-        lastDisplayTimestamp = timestamp;
-    };
-
-    const closeSegment = (): void => {
-        if (current.length > 0) {
-            segments.push(current);
-            current = [];
-        }
-    };
-
-    for (const event of analysis.events) {
-        if (event.type === "LOGGING_DISABLED") {
-            closeSegment();
-            trusted = false;
-            connected = null;
-            lastDisplayBalance = null;
-            lastDisplayTimestamp = null;
-            continue;
-        }
-
-        if (event.type === "LOGGING_ENABLED") {
-            trusted = true;
-            connected = null;
-            lastDisplayBalance = null;
-            lastDisplayTimestamp = null;
-            continue;
-        }
-
-        const matchingEffects = event.effects.filter(
-            (effect: LilyMoneyEventEffect): boolean => effect.identityId === selectedIdentityId && effect.balanceAfterCents !== null
-        );
-
-        for (const effect of matchingEffects) {
-            if (!trusted || effect.balanceAfterCents === null) continue;
-
-            const timestamp = event.record.timestamp;
-            const balance = effect.balanceAfterCents;
-
-            if (event.type === "PLAYER_JOIN") {
-                if (connected === false && lastDisplayBalance !== null && current.length > 0) {
-                    const leaveBalance = lastDisplayBalance;
-
-                    // Cleanly known offline interval: keep the visual balance
-                    // flat until reconnect, then show any offline change as an
-                    // instantaneous jump at the JOIN timestamp.
-                    appendPoint(event.record.id, timestamp, leaveBalance);
-
-                    if (balance !== leaveBalance) {
-                        appendPoint(event.record.id, timestamp, balance);
-                    }
-
-                    cleanOfflineSpans++;
-                } else if (connected === true) {
-                    // JOIN without a prior LEAVE: session boundary is ambiguous,
-                    // so do not invent a continuous line across it.
-                    closeSegment();
-                    appendPoint(event.record.id, timestamp, balance);
-                } else if (current.length > 0) {
-                    closeSegment();
-                    appendPoint(event.record.id, timestamp, balance);
-                } else {
-                    appendPoint(event.record.id, timestamp, balance);
-                }
-
-                connected = true;
-                continue;
-            }
-
-            if (event.type === "PLAYER_LEAVE") {
-                appendPoint(event.record.id, timestamp, balance);
-                connected = false;
-                continue;
-            }
-
-            if (connected === false) {
-                // Exact money changes may occur while the player is offline,
-                // but Balance History intentionally stays flat until reconnect.
-                continue;
-            }
-
-            appendPoint(event.record.id, timestamp, balance);
-        }
-    }
-
-    if (trusted && connected === false && current.length > 0 && lastDisplayBalance !== null && lastDisplayTimestamp !== null && analysis.events.length > 0) {
-        const finalEvent = analysis.events[analysis.events.length - 1];
-        if (finalEvent && finalEvent.record.timestamp > lastDisplayTimestamp) {
-            appendPoint(finalEvent.record.id, finalEvent.record.timestamp, lastDisplayBalance);
-        }
-    }
-
-    closeSegment();
-
-    return {
-        segments,
-        pointCount,
-        cleanOfflineSpans,
-    };
-}
-
 function balanceChartMarkers(analysis: LilyMoneyAnalysis, selectedIdentityId: string): ChartMarker[] {
 
     const markers: ChartMarker[] = [];
 
     for (const event of analysis.events) {
+        if (!event.valid) continue;
         if (event.type === "LOGGING_DISABLED") {
             markers.push({
                 timestamp: event.record.timestamp,
@@ -631,40 +481,6 @@ function balanceChartMarkers(analysis: LilyMoneyAnalysis, selectedIdentityId: st
     return markers;
 }
 
-function netLoggedFlowPoints(analysis: LilyMoneyAnalysis, selectedIdentityId: string): BalancePoint[] {
-    const points: BalancePoint[] = [];
-    let cumulative: number = 0;
-
-    for (const event of analysis.events) {
-        let eventDelta: number = 0;
-
-        for (const effect of event.effects) {
-            if (effect.assignment || effect.deltaCents === null) continue;
-            if (selectedIdentityId !== "all" && effect.identityId !== selectedIdentityId) {
-                continue;
-            }
-
-            eventDelta += effect.deltaCents;
-        }
-
-        if (eventDelta === 0) continue;
-
-        if (points.length === 0) {
-            // Net flow starts at zero; unlike absolute balance history, its
-            // pre-transaction value is known, including for the first event.
-            points.push({ recordId: event.record.id, timestamp: event.record.timestamp, balanceCents: 0 });
-        }
-        cumulative += eventDelta;
-        points.push({
-            recordId: event.record.id,
-            timestamp: event.record.timestamp,
-            balanceCents: cumulative,
-        });
-    }
-
-    return points;
-}
-
 interface TimeSeriesChartProps {
     theme: WorkspaceTheme;
     title: string;
@@ -673,6 +489,7 @@ interface TimeSeriesChartProps {
     emptyText: string;
     xMode: "time" | "events";
     markers?: ChartMarker[];
+    timeMapper?: ((timestamp: number) => number) | undefined;
 }
 
 function TimeSeriesChart(props: TimeSeriesChartProps): JSX.Element {
@@ -716,13 +533,20 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
     let minimumTime = Infinity;
     let maximumTime = -Infinity;
     const eventIndexes = new Map<BalancePoint, number>();
+    let actionCount = 0;
+    let previousRecordId: number | null = null;
+    const mapTime = props.timeMapper ?? ((timestamp: number): number => timestamp);
     for (let index = 0; index < points.length; index++) {
         const point = points[index]!;
         minimumBalance = Math.min(minimumBalance, point.balanceCents);
         maximumBalance = Math.max(maximumBalance, point.balanceCents);
         minimumTime = Math.min(minimumTime, point.timestamp);
         maximumTime = Math.max(maximumTime, point.timestamp);
-        if (props.xMode === "events") eventIndexes.set(point, index);
+        if (props.xMode === "events") {
+            if (previousRecordId !== point.recordId) actionCount++;
+            previousRecordId = point.recordId;
+            eventIndexes.set(point, actionCount - 1);
+        }
     }
     const axis = niceMoneyAxis(minimumBalance, maximumBalance);
     const yTicks: number[] = [...axis.ticks].reverse();
@@ -756,9 +580,10 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
     const xSpan: number = width - left - right;
     const ySpan: number = height - top - bottom;
 
-    const timeSpan = maximumTime - minimumTime;
-    const timeX = (timestamp: number): number => timeSpan === 0 ? left + xSpan / 2 : left + ((timestamp - minimumTime) / timeSpan) * xSpan;
-    const visibleMarkers: ChartMarker[] = (props.markers ?? [])
+    const axisStart = mapTime(minimumTime);
+    const timeSpan = mapTime(maximumTime) - axisStart;
+    const timeX = (timestamp: number): number => timeSpan === 0 ? left + xSpan / 2 : left + ((mapTime(timestamp) - axisStart) / timeSpan) * xSpan;
+    const visibleMarkers: ChartMarker[] = (props.xMode === "time" ? props.markers ?? [] : [])
         .filter((marker: ChartMarker): boolean => marker.timestamp >= minimumTime && marker.timestamp <= maximumTime)
         .slice(-60);
 
@@ -771,7 +596,7 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
         if (props.xMode === "time") return timeX(point.timestamp);
 
         const index = eventIndexes.get(point) ?? 0;
-        return points.length === 1 ? left + xSpan / 2 : left + (index / (points.length - 1)) * xSpan;
+        return actionCount <= 1 ? left + xSpan / 2 : left + (index / (actionCount - 1)) * xSpan;
     };
 
     const pointY = (point: BalancePoint): number => top + ((maximum - point.balanceCents) / range) * ySpan;
@@ -787,13 +612,13 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
         : remainingGraphWidth < 450 ? 3
         : remainingGraphWidth < 600 ? 4
         : 5;
-    const axisTickCount = props.xMode === "events" ? Math.min(tickCount, points.length) : tickCount;
+    const axisTickCount = props.xMode === "events" ? Math.min(tickCount, actionCount) : tickCount;
     const xTicks: number[] =
-        (props.xMode === "time" && timeSpan === 0) || points.length === 1 ?
+        (props.xMode === "time" && timeSpan === 0) || (props.xMode === "events" && actionCount <= 1) || points.length === 1 ?
             [0.5]
         :   Array.from({ length: axisTickCount }, (_: unknown, i: number): number => {
                 const ratio = i / (axisTickCount - 1);
-                return props.xMode === "events" ? Math.round(ratio * (points.length - 1)) / (points.length - 1) : ratio;
+                return props.xMode === "events" ? Math.round(ratio * (actionCount - 1)) / (actionCount - 1) : ratio;
             });
 
     return (
@@ -814,7 +639,7 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
                 </div>
                 <div style={{ textAlign: "right" }}>
                     <div style={{ fontWeight: 680 }}>{formatLilyMoneyCents(last.balanceCents)}</div>
-                    <div style={smallMutedStyle(theme)}>latest value</div>
+                    <div style={smallMutedStyle(theme)}>latest plotted value</div>
                 </div>
             </div>
 
@@ -879,8 +704,8 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
                         const x = left + ratio * xSpan;
                         const label =
                             props.xMode === "time" ?
-                                formatAxisWhen(Math.round(minimumTime + ratio * timeSpan), timeSpan)
-                            :   Math.round(ratio * Math.max(0, points.length - 1)).toLocaleString();
+                                (props.timeMapper ? formatActiveDuration(ratio * timeSpan) : formatAxisWhen(Math.round(minimumTime + ratio * timeSpan), timeSpan))
+                            :   (Math.round(ratio * Math.max(0, actionCount - 1)) + 1).toLocaleString();
                         return (
                             <g key={`x-${index}`}>
                                 <line x1={x} y1={top} x2={x} y2={top + ySpan} stroke={theme.border} stroke-width="1" opacity="0.45" shape-rendering="crispEdges" />
@@ -953,9 +778,76 @@ function TimeSeriesPlot(props: TimeSeriesChartProps): JSX.Element {
                 }}
             >
                 <span>{formatShortWhen(first.timestamp)}</span>
-                <span>{points.length.toLocaleString()} plotted points</span>
+                <span>{props.xMode === "events" ? "Action number" : props.timeMapper ? "Elapsed time excluding confirmed offline intervals" : "Date / time"} · {points.length.toLocaleString()} points</span>
                 <span>{formatShortWhen(last.timestamp)}</span>
             </div>
+        </div>
+    );
+}
+
+interface HistoryOptions {
+    showOfflineTime: boolean;
+    showTimeBetweenActions: boolean;
+    showNetFlow: boolean;
+    showMarkers: boolean;
+}
+
+interface HistoryGraphProps {
+    theme: WorkspaceTheme;
+    analysis: LilyMoneyAnalysis;
+    selectedIdentityId: string;
+    historyOptions: HistoryOptions;
+    onHistoryOptionsChange: (options: HistoryOptions) => void;
+}
+
+function formatActiveDuration(milliseconds: number): string {
+    const minutes = Math.round(milliseconds / 60000);
+    if (milliseconds < 60000) return `${Math.round(milliseconds / 1000)}s`;
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h ${minutes % 60}m`;
+    return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
+function BalanceHistoryGraph(props: HistoryGraphProps): JSX.Element {
+    const { theme, analysis, selectedIdentityId, historyOptions: options } = props;
+    const timeline = useMemo(() => buildBalanceHistory(analysis.events, selectedIdentityId, options.showNetFlow), [analysis, selectedIdentityId, options.showNetFlow]);
+    const offline = useMemo(() => findOfflineIntervals(analysis.events, selectedIdentityId), [analysis, selectedIdentityId]);
+    const markers = useMemo(() => balanceChartMarkers(analysis, selectedIdentityId), [analysis, selectedIdentityId]);
+    const compressOffline = options.showTimeBetweenActions && !options.showOfflineTime && selectedIdentityId !== "all";
+    const timeMapper = useMemo(() => compressOffline ? makeActiveTimeMapper(offline) : undefined, [compressOffline, offline]);
+    const set = (key: keyof HistoryOptions, value: boolean): void => props.onHistoryOptionsChange({ ...options, [key]: value });
+    const checkbox = (key: keyof HistoryOptions, label: string, disabled: boolean = false): JSX.Element => (
+        <label class="lilymoney-history-toggle" style={{ opacity: disabled ? 0.6 : 1 }}>
+            <input type="checkbox" checked={options[key]} disabled={disabled} onChange={(event): void => set(key, event.currentTarget.checked)} />
+            {label}
+        </label>
+    );
+    const subtitle = options.showNetFlow ?
+        "Cumulative explicit wallet changes from zero · assignments excluded; internal payments cancel in All Players."
+        : selectedIdentityId === "all" ?
+            (timeline.partial ? "Reconstructed logged wallet balances · partial before a full checkpoint, or after a log gap." : "Reconstructed wallet total from full checkpoints and recorded activity; saved current balances are shown in Overview.")
+        : "Recorded balance observations and deltas · unexplained changes break the line; the saved current wallet is shown in Overview.";
+    return (
+        <div class="lilymoney-history-container" style={{ ...panelStyle(theme), padding: "12px", minWidth: 0 }}>
+            <div class="lilymoney-history-options">
+                {checkbox("showOfflineTime", "Show offline time", selectedIdentityId === "all" || !options.showTimeBetweenActions)}
+                {checkbox("showTimeBetweenActions", "Show time between actions")}
+                {checkbox("showNetFlow", "Show net logged flow")}
+                {checkbox("showMarkers", "Show session / logging markers", !options.showTimeBetweenActions)}
+            </div>
+            <div style={{ ...smallMutedStyle(theme), margin: "4px 4px 10px" }}>
+                {selectedIdentityId === "all" ? "Offline-time compression is available for individual players only." :
+                    !options.showTimeBetweenActions ? "Actions are equally spaced; offline-time and marker settings apply in time mode." :
+                    compressOffline ? `${offline.length.toLocaleString()} confirmed offline interval(s) collapsed; all logged actions retained.` :
+                    "Real timestamps; confirmed offline intervals are included."}
+                {timeline.gapCount > 0 ? " Gaps indicate missing or unreconciled history." : ""}
+                {options.showNetFlow ? " Reserved funds change wallet flow, not total money supply." : ""}
+            </div>
+            <TimeSeriesChart theme={theme} title="Balance History" subtitle={subtitle}
+                segments={timeline.segments} xMode={options.showTimeBetweenActions ? "time" : "events"}
+                markers={options.showMarkers ? markers : []} timeMapper={timeMapper}
+                emptyText="No saved balance history is available for this selection." />
         </div>
     );
 }
@@ -1388,16 +1280,6 @@ function friendlyEventType(type: string): string {
         .replace(/\b\w/g, (character: string): string => character.toLocaleUpperCase());
 }
 
-function latestServerCheckpoint(analysis: LilyMoneyAnalysis): ParsedLilyMoneyEvent | null {
-    for (let index = analysis.events.length - 1; index >= 0; index--) {
-        const event = analysis.events[index];
-        if (event?.type === "FULL_BALANCE_CHECKPOINT" && event.fullCheckpointRows.length > 0) {
-            return event;
-        }
-    }
-    return null;
-}
-
 function serverCheckpointHistory(analysis: LilyMoneyAnalysis): {
     recordId: number;
     timestamp: number;
@@ -1417,11 +1299,10 @@ function serverCheckpointHistory(analysis: LilyMoneyAnalysis): {
     let previous: number | null = null;
 
     for (const event of analysis.events) {
-        if (event.type !== "FULL_BALANCE_CHECKPOINT") continue;
+        if (!event.valid || event.type !== "FULL_BALANCE_CHECKPOINT" || event.fullCheckpointRows.some(row => row.balanceCents === null)) continue;
         const balances = event.fullCheckpointRows
             .map((row): number | null => row.balanceCents)
             .filter((value: number | null): value is number => value !== null);
-        if (balances.length === 0) continue;
         const totalCents = balances.reduce((sum: number, value: number): number => sum + value, 0);
         rows.push({
             recordId: event.record.id,
@@ -1456,6 +1337,13 @@ function buildPlayerProfileMetrics(analysis: LilyMoneyAnalysis, identityId: stri
         payReceived: 0,
         shopBuy: 0,
         shopSell: 0,
+        autoSell: 0,
+        bountyAdd: 0,
+        bountyClaim: 0,
+        bountyRefund: 0,
+        orderCreate: 0,
+        orderFulfill: 0,
+        orderRefund: 0,
         ahBuy: 0,
         ahSell: 0,
         buyCommand: 0,
@@ -1501,7 +1389,7 @@ function buildPlayerProfileMetrics(analysis: LilyMoneyAnalysis, identityId: stri
     };
 
     for (const event of analysis.events) {
-        if (!eventMatchesPlayer(event, identityId)) continue;
+        if (!event.valid || !eventMatchesPlayer(event, identityId)) continue;
         updateSeen(event.record.timestamp);
 
         const effect = eventEffectForPlayer(event, identityId);
@@ -1590,6 +1478,19 @@ function buildPlayerProfileMetrics(analysis: LilyMoneyAnalysis, identityId: stri
                 totals.shopSell += amount;
                 addItem(soldItems, item, amount, quantity);
                 break;
+            case "AUTO_SELL":
+                totals.autoSell += amount;
+                addItem(soldItems, item, amount, quantity);
+                break;
+            case "BOUNTY_ADD": totals.bountyAdd += amount; break;
+            case "BOUNTY_CLAIM": totals.bountyClaim += amount; break;
+            case "BOUNTY_REFUND": totals.bountyRefund += amount; break;
+            case "ORDER_CREATE": totals.orderCreate += amount; break;
+            case "ORDER_FULFILL":
+                totals.orderFulfill += amount;
+                addItem(soldItems, item, amount, quantity);
+                break;
+            case "ORDER_REFUND": totals.orderRefund += amount; break;
             case "AH_BUY":
                 if (effect.role === "buyer") {
                     totals.ahBuy += amount;
@@ -1653,12 +1554,19 @@ function buildPlayerProfileMetrics(analysis: LilyMoneyAnalysis, identityId: stri
     const breakdown: PlayerBreakdownRow[] = [
         { direction: "income", label: "Job rewards", amountCents: userFacingJobRewards(player) },
         { direction: "income", label: "Shop sales", amountCents: totals.shopSell },
+        { direction: "income", label: "Auto-sell", amountCents: totals.autoSell },
+        { direction: "income", label: "Bounty claims", amountCents: totals.bountyClaim },
+        { direction: "income", label: "Bounty refunds", amountCents: totals.bountyRefund },
+        { direction: "income", label: "Order fulfillment", amountCents: totals.orderFulfill },
+        { direction: "income", label: "Order refunds", amountCents: totals.orderRefund },
         { direction: "income", label: "Auction House sales", amountCents: totals.ahSell },
         { direction: "income", label: "Player payments received", amountCents: totals.payReceived },
         { direction: "income", label: "Sell commands", amountCents: totals.sellCommand },
         { direction: "income", label: "Admin money added", amountCents: totals.adminAdd },
         { direction: "adjustment", label: "Unexplained money earned", amountCents: player.unexplainedEarnedCents },
         { direction: "spending", label: "Shop purchases", amountCents: totals.shopBuy },
+        { direction: "spending", label: "Bounty contributions", amountCents: totals.bountyAdd },
+        { direction: "spending", label: "Order escrow deposits", amountCents: totals.orderCreate },
         { direction: "spending", label: "Auction House purchases", amountCents: totals.ahBuy },
         { direction: "spending", label: "Player payments sent", amountCents: totals.paySent },
         { direction: "spending", label: "Buy commands", amountCents: totals.buyCommand },
@@ -2070,7 +1978,7 @@ function ServerCheckpointHistory(props: { theme: WorkspaceTheme; analysis: LilyM
     );
 }
 
-function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; database: LilyMoneyDatabase; selectedIdentityId: string }): JSX.Element {
+function OverviewPage(props: HistoryGraphProps & { database: LilyMoneyDatabase; result: LilyMoneyDiscoveryResult }): JSX.Element {
     const theme = props.theme;
     const selectedPlayer: LilyMoneyPlayerAnalysis | null = props.selectedIdentityId === "all" ? null : getPlayer(props.analysis, props.selectedIdentityId);
     const selectedMetrics = useMemo(
@@ -2086,17 +1994,15 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
         return result;
     }, [props.analysis]);
 
-    const checkpoint = latestServerCheckpoint(props.analysis);
-    const checkpointBalances =
-        checkpoint ?
-            checkpoint.fullCheckpointRows.map((row): number | null => row.balanceCents).filter((value: number | null): value is number => value !== null)
-        :   [];
-    const checkpointTotal = checkpointBalances.length > 0 ? checkpointBalances.reduce((sum: number, value: number): number => sum + value, 0) : null;
-
-    const balance: number | null =
-        selectedPlayer ?
-            currentPlayerBalance(selectedPlayer)
-        :   (checkpointTotal ?? sumNullable(props.analysis.players.map((player: LilyMoneyPlayerAnalysis): number | null => currentPlayerBalance(player))));
+    const savedWallets = props.result.scoreboardWallets;
+    const currentBalances = savedWallets !== null ? savedWallets.map(wallet => wallet.balanceCents) :
+        props.analysis.players.map(currentPlayerBalance).filter((value): value is number => value !== null);
+    const balance: number | null = selectedPlayer ? currentPlayerBalance(selectedPlayer) :
+        savedWallets !== null ? currentBalances.reduce((sum, value) => sum + value, 0) : sumNullable(currentBalances);
+    const balanceDetail = selectedPlayer ?
+        selectedPlayer.balanceSource === "scoreboard" ? "Saved scoreboard wallet" : "Last tracked balance · scoreboard wallet unavailable" :
+        savedWallets !== null ? "Saved scoreboard wallets" : "Tracked wallets only · scoreboard unavailable";
+    const reserves = props.result.reservedFunds;
 
     const jobRewards: number =
         selectedPlayer ?
@@ -2113,16 +2019,13 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
             selectedPlayer.totalSpendingCents
         :   props.analysis.players.reduce((sum: number, player: LilyMoneyPlayerAnalysis): number => sum + player.totalSpendingCents, 0);
 
-    const balanceTimeline: BalanceTimeline = playerBalanceTimeline(props.analysis, props.selectedIdentityId);
-    const markers = balanceChartMarkers(props.analysis, props.selectedIdentityId);
-
     const checkpointRows = serverCheckpointHistory(props.analysis);
     const firstCheckpoint = checkpointRows[0] ?? null;
     const lastCheckpoint = checkpointRows[checkpointRows.length - 1] ?? null;
     const exactServerChange = firstCheckpoint && lastCheckpoint ? lastCheckpoint.totalCents - firstCheckpoint.totalCents : null;
     const averageBalance =
-        checkpointBalances.length > 0 ? Math.trunc(checkpointBalances.reduce((sum, value): number => sum + value, 0) / checkpointBalances.length) : null;
-    const medianBalance = medianCents(checkpointBalances);
+        currentBalances.length > 0 ? Math.trunc(currentBalances.reduce((sum, value): number => sum + value, 0) / currentBalances.length) : null;
+    const medianBalance = medianCents(currentBalances);
 
     return (
         <div class="lilymoney-overview" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -2139,14 +2042,9 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
             <div class="lilymoney-overview-metrics">
                 <MetricCard
                     theme={theme}
-                    title={selectedPlayer ? "Balance" : "Total Balance"}
+                    title={selectedPlayer ? "Balance" : "Total Wallet Balance"}
                     value={formatLilyMoneyCents(balance)}
-                    detail={
-                        selectedPlayer ? "Current tracked balance"
-                        : checkpoint ?
-                            `Latest full checkpoint • ${formatShortWhen(checkpoint.record.timestamp)}`
-                        :   "Current tracked player total"
-                    }
+                    detail={balanceDetail}
                     large
                     accent={theme.accent}
                 />
@@ -2167,14 +2065,14 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
                         theme={theme}
                         title="Average Balance"
                         value={formatLilyMoneyCents(averageBalance)}
-                        detail="Latest full checkpoint"
+                        detail={savedWallets !== null ? "Saved scoreboard wallets" : "Tracked wallets only"}
                         accent={theme.blue}
                     />
                     <MetricCard
                         theme={theme}
                         title="Median Balance"
                         value={formatLilyMoneyCents(medianBalance)}
-                        detail="Latest full checkpoint"
+                        detail={savedWallets !== null ? "Saved scoreboard wallets" : "Tracked wallets only"}
                         accent={theme.teal}
                     />
                     <MetricCard
@@ -2187,23 +2085,13 @@ function OverviewPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysi
                 </div>
             :   null}
 
-            <TimeSeriesChart
-                theme={theme}
-                title="Balance History"
-                subtitle={
-                    props.selectedIdentityId === "all" ?
-                        "Last observed total at each full checkpoint; changes between checkpoints are unknown"
-                    :   `${balanceTimeline.pointCount.toLocaleString()} exact observations • ${balanceTimeline.cleanOfflineSpans.toLocaleString()} offline span${balanceTimeline.cleanOfflineSpans === 1 ? "" : "s"} shown flat`
-                }
-                segments={balanceTimeline.segments}
-                markers={markers}
-                xMode="time"
-                emptyText={
-                    props.selectedIdentityId === "all" ?
-                        "No full balance checkpoints are available yet."
-                    :   "No saved balance observations are available for this player yet."
-                }
-            />
+            {props.selectedIdentityId === "all" ?
+                <div class="lilymoney-overview-secondary-metrics">
+                    <MetricCard theme={theme} title="Order Escrow" value={formatLilyMoneyCents(reserves.ordersCents)} detail="Funds reserved for orders" />
+                    <MetricCard theme={theme} title="Bounty Escrow" value={formatLilyMoneyCents(reserves.bountiesCents)} detail="Funds reserved for bounties" />
+                    <MetricCard theme={theme} title="Wallets + Reserves" value={formatLilyMoneyCents(savedWallets !== null && balance !== null && reserves.ordersCents !== null && reserves.bountiesCents !== null ? balance + reserves.ordersCents + reserves.bountiesCents : null)} detail="Saved wallets and known escrow" />
+                </div> : null}
+            <BalanceHistoryGraph {...props} />
 
             {props.selectedIdentityId === "all" ?
                 <>
@@ -2242,6 +2130,13 @@ function transactionCategory(event: ParsedLilyMoneyEvent): TransactionCategory |
         case "SHOP_BUY":
         case "SHOP_SELL":
             return "shop";
+        case "AUTO_SELL": return "autosell";
+        case "BOUNTY_ADD":
+        case "BOUNTY_CLAIM":
+        case "BOUNTY_REFUND": return "bounty";
+        case "ORDER_CREATE":
+        case "ORDER_FULFILL":
+        case "ORDER_REFUND": return "order";
         case "PAY":
             return "payment";
         case "AH_BUY":
@@ -2262,6 +2157,9 @@ function transactionCategoryLabel(category: TransactionCategory): string {
     switch (category) {
         case "shop":
             return "Shop";
+        case "autosell": return "Auto-sell";
+        case "bounty": return "Bounties";
+        case "order": return "Orders";
         case "payment":
             return "Payments";
         case "auction":
@@ -2285,6 +2183,8 @@ function amountLabelForEvent(event: ParsedLilyMoneyEvent, selectedIdentityId: st
             if (effect.deltaCents !== null) {
                 return formatSignedCents(effect.deltaCents);
             }
+        } else {
+            return "—";
         }
     }
 
@@ -2292,10 +2192,17 @@ function amountLabelForEvent(event: ParsedLilyMoneyEvent, selectedIdentityId: st
 
     switch (event.type) {
         case "SHOP_SELL":
+        case "AUTO_SELL":
+        case "BOUNTY_CLAIM":
+        case "BOUNTY_REFUND":
+        case "ORDER_FULFILL":
+        case "ORDER_REFUND":
         case "ADD_MONEY":
         case "SELL_COMMAND":
             return `+${formatLilyMoneyCents(event.amountCents)}`;
         case "SHOP_BUY":
+        case "BOUNTY_ADD":
+        case "ORDER_CREATE":
         case "REMOVE_MONEY":
         case "BUY_COMMAND":
             return formatLilyMoneyCents(-event.amountCents);
@@ -2329,10 +2236,17 @@ function transactionDirection(event: ParsedLilyMoneyEvent, selectedIdentityId: s
 
     switch (event.type) {
         case "SHOP_SELL":
+        case "AUTO_SELL":
+        case "BOUNTY_CLAIM":
+        case "BOUNTY_REFUND":
+        case "ORDER_FULFILL":
+        case "ORDER_REFUND":
         case "ADD_MONEY":
         case "SELL_COMMAND":
             return "gain";
         case "SHOP_BUY":
+        case "BOUNTY_ADD":
+        case "ORDER_CREATE":
         case "REMOVE_MONEY":
         case "BUY_COMMAND":
             return "loss";
@@ -2361,6 +2275,7 @@ function eventSearchText(event: ParsedLilyMoneyEvent): string {
         describeEvent(event),
         event.itemId ?? "",
         event.itemName ?? "",
+        event.orderId ?? "",
         event.jobId ?? "",
         event.action ?? "",
         event.sourceId ?? "",
@@ -2436,6 +2351,9 @@ function TransactionsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAna
                 >
                     <option value="all">All transactions</option>
                     <option value="shop">Shop</option>
+                    <option value="autosell">Auto-sell</option>
+                    <option value="bounty">Bounties</option>
+                    <option value="order">Orders</option>
                     <option value="payment">Payments</option>
                     <option value="auction">Auction House</option>
                     <option value="admin">Admin</option>
@@ -2976,6 +2894,11 @@ function incomeSourceLabel(event: ParsedLilyMoneyEvent, effect: LilyMoneyEventEf
             return "Job Rewards";
         case "SHOP_SELL":
             return "Shop Sales";
+        case "AUTO_SELL": return "Auto-sell";
+        case "BOUNTY_CLAIM": return "Bounty Claims";
+        case "BOUNTY_REFUND": return "Bounty Refunds";
+        case "ORDER_FULFILL": return "Order Fulfillment";
+        case "ORDER_REFUND": return "Order Refunds";
         case "PAY":
             return "Payments Received";
         case "AH_BUY":
@@ -2995,6 +2918,8 @@ function spendingSourceLabel(event: ParsedLilyMoneyEvent, effect: LilyMoneyEvent
     switch (event.type) {
         case "SHOP_BUY":
             return "Shop Purchases";
+        case "BOUNTY_ADD": return "Bounty Contributions";
+        case "ORDER_CREATE": return "Order Escrow Deposits";
         case "PAY":
             return "Payments Sent";
         case "AH_BUY":
@@ -3012,6 +2937,7 @@ function moneySourceRows(analysis: LilyMoneyAnalysis, selectedIdentityId: string
     const values = new Map<string, number>();
 
     for (const event of analysis.events) {
+        if (!event.valid) continue;
         for (const effect of event.effects) {
             if (selectedIdentityId !== "all" && effect.identityId !== selectedIdentityId) continue;
             const label = direction === "income" ? incomeSourceLabel(event, effect) : spendingSourceLabel(event, effect);
@@ -3031,11 +2957,8 @@ function moneySourceRows(analysis: LilyMoneyAnalysis, selectedIdentityId: string
     return [...values.entries()].map(([label, amountCents]): MoneySourceRow => ({ label, amountCents })).sort((a, b): number => b.amountCents - a.amountCents);
 }
 
-function GraphsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis; selectedIdentityId: string }): JSX.Element {
+function GraphsPage(props: HistoryGraphProps): JSX.Element {
     const theme = props.theme;
-    const balanceTimeline = useMemo(() => playerBalanceTimeline(props.analysis, props.selectedIdentityId), [props.analysis, props.selectedIdentityId]);
-    const balanceMarkers = useMemo(() => balanceChartMarkers(props.analysis, props.selectedIdentityId), [props.analysis, props.selectedIdentityId]);
-    const netPoints = useMemo(() => netLoggedFlowPoints(props.analysis, props.selectedIdentityId), [props.analysis, props.selectedIdentityId]);
     const income = useMemo(() => moneySourceRows(props.analysis, props.selectedIdentityId, "income"), [props.analysis, props.selectedIdentityId]);
     const spending = useMemo(() => moneySourceRows(props.analysis, props.selectedIdentityId, "spending"), [props.analysis, props.selectedIdentityId]);
     const jobData = useMemo(() => buildJobData(props.analysis, props.selectedIdentityId), [props.analysis, props.selectedIdentityId]);
@@ -3047,32 +2970,7 @@ function GraphsPage(props: { theme: WorkspaceTheme; analysis: LilyMoneyAnalysis;
                 <div style={{ ...smallMutedStyle(theme), marginTop: "4px" }}>Balance, money flow, spending, income, and job earnings</div>
             </div>
 
-            <TimeSeriesChart
-                theme={theme}
-                title="Balance History"
-                subtitle={
-                    props.selectedIdentityId === "all" ?
-                        "Last observed server total at each full checkpoint; changes between checkpoints are unknown"
-                    :   `${balanceTimeline.cleanOfflineSpans.toLocaleString()} clean offline span${balanceTimeline.cleanOfflineSpans === 1 ? "" : "s"} shown flat; interrupted sessions break the line`
-                }
-                segments={balanceTimeline.segments}
-                markers={balanceMarkers}
-                xMode="time"
-                emptyText="No exact balance history is available for this selection."
-            />
-
-            <TimeSeriesChart
-                theme={theme}
-                title="Net Logged Flow"
-                subtitle={
-                    props.selectedIdentityId === "all" ?
-                        "Cumulative money created or removed by logged activity; transfers cancel out"
-                    :   "Cumulative logged gains and spending by money event; offline time is not stretched into flat segments"
-                }
-                segments={netPoints.length > 0 ? [netPoints] : []}
-                xMode="events"
-                emptyText="No money-flow records are available for this selection."
-            />
+            <BalanceHistoryGraph {...props} />
 
             <MoneyBarGraph
                 theme={theme}
@@ -4247,6 +4145,12 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
 
     const [page, setPage] = useState<LilyMoneyWorkspacePage>("overview");
     const [selectedIdentityId, setSelectedIdentityId] = useState<string>("all");
+    const [historyOptions, setHistoryOptions] = useState<HistoryOptions>({
+        showOfflineTime: true,
+        showTimeBetweenActions: true,
+        showNetFlow: false,
+        showMarkers: true,
+    });
     const [playerSearch, setPlayerSearch] = useState<string>("");
     const [playerSort, setPlayerSort] = useState<PlayerSortMode>("name");
 
@@ -4294,7 +4198,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
 
     switch (page) {
         case "overview":
-            content = <OverviewPage theme={theme} analysis={analysis} database={database} selectedIdentityId={effectiveIdentityId} />;
+            content = <OverviewPage theme={theme} analysis={analysis} database={database} result={props.result} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
             break;
         case "transactions":
             content = <TransactionsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
@@ -4303,7 +4207,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
             content = <JobsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
             break;
         case "graphs":
-            content = <GraphsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} />;
+            content = <GraphsPage theme={theme} analysis={analysis} selectedIdentityId={effectiveIdentityId} historyOptions={historyOptions} onHistoryOptionsChange={setHistoryOptions} />;
             break;
         case "raw":
             content = <RawRecordsPage theme={theme} analysis={analysis} database={database} selectedIdentityId={effectiveIdentityId} />;
@@ -4312,7 +4216,7 @@ export default function LilyMoneyWorkspace(props: LilyMoneyWorkspaceProps): JSX.
             content = <DatabasePage theme={theme} result={props.result} database={database} analysis={analysis} health={health} />;
             break;
         case "addonInfo":
-            content = <LilyMoneyAddonInfo />;
+            content = <LilyMoneyAddonInfo packVersion={props.result.packVersion} />;
             break;
     }
 

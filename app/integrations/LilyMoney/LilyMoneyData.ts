@@ -1,4 +1,5 @@
 import NBT from "prismarine-nbt";
+import { readSavedWallets, readReservedFunds, detectSavedPackVersion, type SavedWallet, type SavedPackVersion, type ReservedFunds } from "./LilyMoneyCurrentState";
 
 export const LILYMONEY_PACK_UUID = "9cde84d4-c9d8-499f-8ad4-2cd241cf9c64";
 export const LILYMONEY_STORAGE_IDENTIFIER = "lilymoney:money_storage";
@@ -92,6 +93,9 @@ export interface LilyMoneyDiscoveryResult {
     errors: string[];
 
     nameDatabase: LilyMoneyNameDatabase;
+    scoreboardWallets: SavedWallet[] | null;
+    packVersion: SavedPackVersion | null;
+    reservedFunds: ReservedFunds;
 }
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -484,6 +488,18 @@ export async function scanLilyMoneyData(
 
     const nameDatabase: LilyMoneyNameDatabase = worldNamespace !== null ? readLilyMoneyNameDatabase(worldNamespace) : emptyLilyMoneyNameDatabase();
 
+    onProgress?.("Reading saved wallet balances and pack version...");
+    let scoreboardWallets: SavedWallet[] | null = null;
+    try {
+        const scoreboardData = await tab.db.get("scoreboard");
+        if (scoreboardData) scoreboardWallets = readSavedWallets(await parseNbtToPlain(scoreboardData));
+    } catch {
+        // Old/incomplete downloads may not contain a readable scoreboard.
+        // Leave the value unknown and use the explicitly labeled log fallback.
+    }
+    const packVersion = tab.type === "world" ? await detectSavedPackVersion(tab.tempPath ?? tab.path, LILYMONEY_PACK_UUID) : null;
+    const reservedFunds = readReservedFunds(worldNamespace);
+
     const worldId: string | null = worldNamespace !== null ? toStringValue(worldNamespace["lilymoney:world_id"]) : null;
 
     let loggingEnabled: boolean | null = null;
@@ -649,5 +665,8 @@ export async function scanLilyMoneyData(
         errors,
 
         nameDatabase,
+        scoreboardWallets,
+        packVersion,
+        reservedFunds,
     };
 }

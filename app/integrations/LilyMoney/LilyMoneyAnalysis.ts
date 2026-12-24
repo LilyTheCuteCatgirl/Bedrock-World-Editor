@@ -4,7 +4,7 @@ import type { LilyMoneyDiscoveryResult } from "./LilyMoneyData";
 
 import { parseLilyMoneyEvent, type LilyMoneyEventEffect, type ParsedLilyMoneyEvent } from "./LilyMoneyEvents";
 
-import type { LilyMoneyNameDatabase } from "./LilyMoneyNames";
+import { resolveLilyMoneyName, type LilyMoneyNameDatabase } from "./LilyMoneyNames";
 
 import { parseLilyMoneyPendingJobState, type LilyMoneyPendingState } from "./LilyMoneyPending";
 
@@ -33,6 +33,8 @@ export interface LilyMoneyPlayerAnalysis {
     aliases: string[];
 
     latestCommittedBalanceCents: number | null;
+    savedBalanceCents: number | null;
+    balanceSource: "scoreboard" | "history";
 
     latestRecordId: number | null;
 
@@ -265,11 +267,17 @@ export function analyzeLilyMoneyDatabase(
         touchPlayer(entry.identityId, entry.name, entry.name);
     }
 
+    const savedWallets = new Map((discovery.scoreboardWallets ?? []).map(wallet => [wallet.identityId, wallet.balanceCents] as const));
+    for (const identityId of savedWallets.keys()) {
+        if (!players.has(playerKey(identityId, ""))) touchPlayer(identityId, resolveLilyMoneyName(names, identityId));
+    }
+
     // --------------------------------
     // PLAYER STATS
     // --------------------------------
 
     for (const event of events) {
+        if (!event.valid) continue;
         // All participants, including
         // command/admin actors.
         for (const person of event.people) {
@@ -322,25 +330,33 @@ export function analyzeLilyMoneyDatabase(
 
     let trusted: boolean = true;
 
-    let resetBaseline: boolean = false;
+    let previousRecordId: number | null = null;
 
     const effectKey = (effect: LilyMoneyEventEffect): string => playerKey(effect.identityId, effect.displayName);
 
     for (const event of events) {
+        if (previousRecordId !== null && event.record.id !== previousRecordId + 1) {
+            balances.clear();
+            trusted = true;
+        }
+        if (!event.valid) balances.clear();
+        previousRecordId = event.record.id;
+        if (!event.valid) continue;
         if (event.type === "LOGGING_DISABLED") {
             trusted = false;
-            resetBaseline = true;
+            balances.clear();
 
             continue;
         }
 
         if (event.type === "LOGGING_ENABLED") {
             trusted = true;
-            resetBaseline = true;
+            balances.clear();
 
             continue;
         }
 
+        if (!trusted) continue;
         for (const effect of event.effects) {
             const key = effectKey(effect);
 
@@ -365,7 +381,7 @@ export function analyzeLilyMoneyDatabase(
                 const expected: number | null = previous === undefined ? null : previous + effect.deltaCents;
 
                 if (effect.balanceAfterCents !== null) {
-                    if (trusted && !resetBaseline && previous !== undefined && expected !== null && effect.balanceAfterCents !== expected) {
+                    if (previous !== undefined && expected !== null && effect.balanceAfterCents !== expected) {
                         anomalies.push({
                             recordId: event.record.id,
 
@@ -407,7 +423,7 @@ export function analyzeLilyMoneyDatabase(
             // checkpoint exact
             // observations.
             if (effect.balanceAfterCents !== null) {
-                if (trusted && !resetBaseline && previous !== undefined && effect.balanceAfterCents !== previous) {
+                if (previous !== undefined && effect.balanceAfterCents !== previous) {
                     anomalies.push({
                         recordId: event.record.id,
 
@@ -437,12 +453,6 @@ export function analyzeLilyMoneyDatabase(
             }
         }
 
-        // Same logging-gap semantics
-        // as the current Python
-        // viewer.
-        if (resetBaseline && event.effects.some((effect): boolean => effect.balanceAfterCents !== null)) {
-            resetBaseline = false;
-        }
     }
 
     for (const anomaly of anomalies) {
@@ -611,6 +621,8 @@ export function analyzeLilyMoneyDatabase(
                 aliases: [...player.aliases].sort((a, b) => a.localeCompare(b)),
 
                 latestCommittedBalanceCents: player.latestCommittedBalanceCents,
+                savedBalanceCents: savedWallets.get(player.identityId) ?? null,
+                balanceSource: savedWallets.has(player.identityId) ? "scoreboard" : "history",
 
                 latestRecordId: player.latestRecordId,
 
